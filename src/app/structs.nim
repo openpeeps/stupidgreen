@@ -240,6 +240,8 @@ type
       ## Output image height in px (0 for non-images)
     quality*: int32
       ## WebP quality the output was encoded with (images only)
+    maxDim*: int32
+      ## `maxWidth` in effect when the output was encoded
 
   MediaSettings* = object
     ## Uploaded media settings (`storage/uploads/` -> `media/`). On
@@ -252,6 +254,10 @@ type
       ## Whether to process uploads on `build` and `run`
     webpQuality*: int = 80
       ## WebP encoding quality for converted images (1..100)
+    maxWidth*: int = 1920
+      ## Maximum image dimension in px (aspect preserved, `0` disables:
+      ## keep original size). The pure-Nim WebP encoder is slow on
+      ## multi-megapixel photos, so large images are downscaled first.
 
   AssetsSettings* = object
     ## Asset bundling settings (`stupidgreen build` and `stupidgreen run`

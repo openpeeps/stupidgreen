@@ -781,6 +781,9 @@ initService Markdown[Global]:
       var quality = globalStupidGreenConfig.media.webpQuality
       if quality notin 1..100:
         quality = 80
+      var maxDim = globalStupidGreenConfig.media.maxWidth
+      if maxDim < 0:
+        maxDim = 0
       var inputs: seq[string] = @[]
       for path in walkDirRec(srcDir, yieldFilter = {pcFile},
                              followFilter = {pcDir}):
@@ -814,12 +817,12 @@ initService Markdown[Global]:
         if gMarkdownService.media.hasKey(key):
           let prev = gMarkdownService.media[key]
           if prev.hash == hash and prev.quality == quality.int32 and
-              prev.fileName.len > 0:
+              prev.maxDim == maxDim.int32 and prev.fileName.len > 0:
             if not fileExists(destDir / prev.fileName):
               # output missing (fresh out dir): regenerate the bytes
               # deterministically under the same UUID
               try:
-                let r = processUploadBytes(ext, data, quality)
+                let r = processUploadBytes(ext, data, quality, maxDim)
                 let tmp = destDir / prev.fileName & ".tmp"
                 writeFile(tmp, r.output)
                 moveFile(tmp, destDir / prev.fileName)
@@ -836,7 +839,7 @@ initService Markdown[Global]:
         var outBytes, outExt: string
         var w, h = 0
         try:
-          let r = processUploadBytes(ext, data, quality)
+          let r = processUploadBytes(ext, data, quality, maxDim)
           outBytes = r.output
           outExt = r.outExt
           w = r.width
@@ -845,6 +848,10 @@ initService Markdown[Global]:
           displayError("Could not process upload `" & rel & "`: " & e.msg,
             quitProcess = true)
         let fileName = newMediaFileName(outExt)
+        display("Media: `" & rel & "` -> `/media/" & fileName & "`" &
+          (if w > 0: " (" & $w & "x" & $h & ")" else: ""))
+        flushFile(stdout) # real-time progress: encoding one photo
+                          # can take tens of seconds on first run)
         try:
           let tmp = destDir / fileName & ".tmp"
           writeFile(tmp, outBytes)
@@ -859,7 +866,8 @@ initService Markdown[Global]:
           bytesOut: outBytes.len.int64,
           width: w.int32,
           height: h.int32,
-          quality: quality.int32
+          quality: quality.int32,
+          maxDim: maxDim.int32
         )
         inc processed
       # prune orphan outputs (a re-upload mints a new UUID; the old file
@@ -878,6 +886,7 @@ initService Markdown[Global]:
       if inputs.len > 0:
         display("Media: " & $processed & " processed, " & $reused &
           " reused (" & $gMarkdownService.media.len & " total)")
+        flushFile(stdout)
 
     proc llmsTxtContent*(pagesPath: string, lang = ""): string =
       ## Extracts the contents of the project's `pages/llms.md` file as plain

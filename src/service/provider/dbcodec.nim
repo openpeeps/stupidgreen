@@ -334,6 +334,7 @@ proc writeMediaEntryFields(b: var Buffer, m: MediaEntry) =
   b.writeField(5'u16, proc (bb: var Buffer) = bb.writeInt32LE(m.width))
   b.writeField(6'u16, proc (bb: var Buffer) = bb.writeInt32LE(m.height))
   b.writeField(7'u16, proc (bb: var Buffer) = bb.writeInt32LE(m.quality))
+  b.writeField(8'u16, proc (bb: var Buffer) = bb.writeInt32LE(m.maxDim))
 
 proc handleMediaEntryField(fid: uint16, fsz: int, b: var Buffer, into: var MediaEntry) =
   case fid
@@ -344,6 +345,7 @@ proc handleMediaEntryField(fid: uint16, fsz: int, b: var Buffer, into: var Media
   of 5'u16: into.width = b.readInt32LE()
   of 6'u16: into.height = b.readInt32LE()
   of 7'u16: into.quality = b.readInt32LE()
+  of 8'u16: into.maxDim = b.readInt32LE()
   else: discard
 
 proc writeMediaEntry*(b: var Buffer, m: MediaEntry) =

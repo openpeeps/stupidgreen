@@ -235,6 +235,7 @@ render time; unchanged files reuse their UUID (stable URLs, tracked in
 media:
   enable: true      # opt out with `false` (references stay raw)
   webpQuality: 80   # WebP quality for converted images (1..100)
+  maxWidth: 1920    # downscale large photos first (`0` keeps originals)
 ```
 
 ```markdown

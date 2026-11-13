@@ -8,6 +8,7 @@
 # (c) 2026 George Lemon | MIT License
 
 import std/[os, osproc, strutils, tempfiles, tables, unittest, sequtils, algorithm]
+import pkg/image/[color, buffer]
 import ../src/service/provider/media
 
 proc fail(msg: string) =
@@ -99,6 +100,7 @@ proc runTests() =
     fail("`stupidgreen new` failed: " & newRes.output)
   assertFile(dir, "storage" / "uploads" / ".gitkeep")
   assertContains(dir, "stupidgreen.config.yaml", "webpQuality: 80")
+  assertContains(dir, "stupidgreen.config.yaml", "maxWidth: 1920")
 
   writeFile(dir / "storage" / "uploads" / "hero.bmp", bmpFixture)
   writeFile(dir / "storage" / "uploads" / "clip.wav", wavFixture())
@@ -277,6 +279,18 @@ suite "media filename refs":
       "---\ncover: /media/uuid.webp\n---\n"
     check rewriteFrontMatterCover("---\ncover: other.png\n---\n", urls) ==
       "---\ncover: other.png\n---\n"
+
+  test "downscaleRgba caps dimensions, keeps aspect":
+    var px = newSeq[Rgba[uint8]](4000 * 2000)
+    let big = RgbaImage(width: 4000, height: 2000, pixels: move(px))
+    let small = downscaleRgba(big, 1920)
+    check small.width == 1920
+    check small.height == 960
+    let kept = downscaleRgba(big, 0)
+    check kept.width == 4000
+    var sq = newSeq[Rgba[uint8]](100 * 100)
+    let tiny = RgbaImage(width: 100, height: 100, pixels: move(sq))
+    check downscaleRgba(tiny, 1920).width == 100
 
 when isMainModule:
   runTests()

@@ -246,27 +246,60 @@ proc imageToRgba8(img: DynamicImage): RgbaImage =
         uint8(clamp(int(p.data[3] * 255.0 + 0.5), 0, 255))])
     RgbaImage(width: s.width, height: s.height, pixels: move(outP))
 
-proc convertToWebp*(ext, data: string, quality: int): tuple[output: string, width, height: int] =
-  ## Re-encodes stripped image `data` as WebP at `quality` (1..100).
+proc downscaleRgba*(img: RgbaImage, maxDim: int): RgbaImage =
+  ## Bilinear downscale so neither side exceeds `maxDim` (aspect
+  ## preserved; `maxDim <= 0` keeps the original). The pure-Nim WebP
+  ## encoder is quadratic-ish on pixels, so multi-megapixel photos
+  ## are shrunk to web size before encoding.
+  if maxDim <= 0 or (img.width.int <= maxDim and img.height.int <= maxDim):
+    return img
+  let scale = min(maxDim.float64 / img.width.float64,
+    maxDim.float64 / img.height.float64)
+  let nw = max(1, int(img.width.float64 * scale))
+  let nh = max(1, int(img.height.float64 * scale))
+  var px = newSeq[Rgba[uint8]](nw * nh)
+  let sw = img.width.int
+  let sh = img.height.int
+  for y in 0 ..< nh:
+    let sy = min((y.float64 / scale), (sh - 1).float64)
+    let y0 = int(sy)
+    let y1 = min(y0 + 1, sh - 1)
+    let fy = sy - y0.float64
+    for x in 0 ..< nw:
+      let sx = min((x.float64 / scale), (sw - 1).float64)
+      let x0 = int(sx)
+      let x1 = min(x0 + 1, sw - 1)
+      let fx = sx - x0.float64
+      for c in 0 ..< 4:
+        let v00 = img.pixels[y0 * sw + x0].data[c].float64
+        let v10 = img.pixels[y0 * sw + x1].data[c].float64
+        let v01 = img.pixels[y1 * sw + x0].data[c].float64
+        let v11 = img.pixels[y1 * sw + x1].data[c].float64
+        px[y * nw + x].data[c] = uint8(clamp(
+          int(v00 * (1 - fx) * (1 - fy) + v10 * fx * (1 - fy) +
+            v01 * (1 - fx) * fy + v11 * fx * fy + 0.5), 0, 255))
+  RgbaImage(width: uint32(nw), height: uint32(nh), pixels: move(px))
+
+proc convertToWebp*(ext, data: string, quality, maxDim: int): tuple[output: string, width, height: int] =
+  ## Re-encodes stripped image `data` as WebP at `quality` (1..100),
+  ## downscaling to `maxDim` first (see `downscaleRgba`).
   ## Returns the bytes plus pixel dimensions. Raises `CatchableError`
   ## on undecodable input (callers fail the build).
   let img = decodeUploadImage(ext, stringToBytes(data))
-  let (w, h) = img.dimensions()
-  if w == 0 or h == 0:
-    raise newException(CatchableError, "could not decode image (" & ext & "): empty")
-  let enc = encodeWebpLossy(imageToRgba8(img), clamp(quality, 1, 100))
+  let small = downscaleRgba(imageToRgba8(img), maxDim)
+  let enc = encodeWebpLossy(small, clamp(quality, 1, 100))
   if not enc.ok:
     raise newException(CatchableError, "could not encode WebP: " & enc.err.msg)
-  (bytesToString(enc.value), w.int, h.int)
+  (bytesToString(enc.value), small.width.int, small.height.int)
 
-proc processUploadBytes*(ext, data: string, quality: int): tuple[output, outExt: string, width, height: int] =
+proc processUploadBytes*(ext, data: string, quality, maxDim: int): tuple[output, outExt: string, width, height: int] =
   ## Full per-file transform: strip tags, convert images to WebP.
   ## Returns the output bytes, the output extension (lowercased, with
   ## dot) and pixel dimensions (0 for non-images). Animated GIFs and
   ## non-image media keep their extension. Raises on corrupt input.
   let stripped = stripMediaBytes(ext, data)
   if isImageExt(ext) and not (ext == ".gif" and gifFrameCount(stripped) > 1):
-    let (bytes, w, h) = convertToWebp(ext, stripped, quality)
+    let (bytes, w, h) = convertToWebp(ext, stripped, quality, maxDim)
     return (bytes, ".webp", w, h)
   (stripped, ext, 0, 0)
 

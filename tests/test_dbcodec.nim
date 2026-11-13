@@ -107,7 +107,8 @@ suite "dbcodec entities":
   test "media maps round-trip incl. nil":
     var media = newTable[string, MediaEntry]()
     media["hero.bmp"] = MediaEntry(origName: "hero.bmp", hash: "aaa",
-      fileName: "uuid-1.webp", bytesOut: 102, width: 2, height: 2, quality: 80)
+      fileName: "uuid-1.webp", bytesOut: 102, width: 2, height: 2, quality: 80,
+      maxDim: 1920)
     media["clip.wav"] = MediaEntry(origName: "clip.wav", hash: "bbb",
       fileName: "uuid-2.wav", bytesOut: 844, width: 0, height: 0, quality: 80)
     var b = initBuffer()
@@ -120,6 +121,7 @@ suite "dbcodec entities":
     check back["hero.bmp"].bytesOut == 102
     check back["hero.bmp"].width == 2
     check back["hero.bmp"].quality == 80
+    check back["hero.bmp"].maxDim == 1920
     check back["clip.wav"].height == 0
     var b2 = initBuffer()
     b2.writeMediaMap(nil)

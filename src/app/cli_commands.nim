@@ -94,6 +94,7 @@ proc loadStupidGreen(projectPath: string) =
   try:
     var hasBundleKey = false
     var hasMediaEnableKey = false
+    var hasMediaMaxWidthKey = false
     if isJson:
       let node = fromJson(rawConfig)
       if node != nil and node.kind == JObject and node.fields.hasKey("assets"):
@@ -104,6 +105,8 @@ proc loadStupidGreen(projectPath: string) =
         let msub = node.fields["media"]
         hasMediaEnableKey = msub != nil and msub.kind == JObject and
           msub.fields.hasKey("enable")
+        hasMediaMaxWidthKey = msub != nil and msub.kind == JObject and
+          (msub.fields.hasKey("maxWidth") or msub.fields.hasKey("maxwidth"))
     else:
       let node = parseYAMLNode(rawConfig)
       if node != nil and node.kind == yamlObject and node.objValue.hasKey("assets"):
@@ -114,6 +117,8 @@ proc loadStupidGreen(projectPath: string) =
         let msub = node.objValue["media"]
         hasMediaEnableKey = msub != nil and msub.kind == yamlObject and
           msub.objValue.hasKey("enable")
+        hasMediaMaxWidthKey = msub != nil and msub.kind == yamlObject and
+          (msub.objValue.hasKey("maxWidth") or msub.objValue.hasKey("maxwidth"))
     if not hasBundleKey:
       # no section, or a section without the flag: bundling is on unless
       # explicitly disabled (an explicit `bundle: false` has the key).
@@ -122,6 +127,11 @@ proc loadStupidGreen(projectPath: string) =
       # same zero-value problem: uploads are processed on `build` and
       # `run` unless explicitly disabled with `media.enable: false`.
       globalStupidGreenConfig.media.enable = true
+    if not hasMediaMaxWidthKey:
+      # absent key: large photos are downscaled to web size first (the
+      # pure-Nim WebP encoder is slow on multi-megapixel sources).
+      # An explicit `maxWidth: 0` keeps original sizes.
+      globalStupidGreenConfig.media.maxWidth = 1920
   except CatchableError:
     # unparseable here: the typed parse above already succeeded, so leave
     # the parsed values untouched rather than guessing.
@@ -129,6 +139,8 @@ proc loadStupidGreen(projectPath: string) =
   if globalStupidGreenConfig.media.webpQuality notin 1..100:
     # absent or out of range: fall back to the default quality
     globalStupidGreenConfig.media.webpQuality = 80
+  if globalStupidGreenConfig.media.maxWidth < 0:
+    globalStupidGreenConfig.media.maxWidth = 0
 
 const defaultThemeName* = "default"
   ## Name of the built-in fallback theme shipped with StupidGreen

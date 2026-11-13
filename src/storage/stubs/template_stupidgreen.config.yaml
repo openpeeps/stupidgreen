@@ -68,12 +68,15 @@ media:
   # Uploaded media (`storage/uploads/`). On `build` (and at startup on
   # `run`) every file is stripped of metadata tags, renamed to a UUID
   # and written to `media/` (`_build/media/`, served at `/media/*`).
-  # Images are also converted to WebP (`webpQuality` 1..100).
+  # Images are also converted to WebP (`webpQuality` 1..100) and
+  # downscaled to `maxWidth` (`0` keeps originals: the pure-Nim WebP
+  # encoder is slow on multi-megapixel photos).
   # Reference uploads by bare filename in markdown and `cover`
   # (`![alt](photo.jpg)`); the build rewrites them to the final
   # `/media/<uuid>.<ext>` URL. Only `enable: false` disables this.
   enable: true
   webpQuality: 80
+  maxWidth: 1920
 feed:
   enable: true
   limit: 20
