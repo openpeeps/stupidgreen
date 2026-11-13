@@ -103,3 +103,25 @@ suite "dbcodec entities":
     b2.writePostMap(nil)
     b2.pos = 0
     check b2.readPostMap().len == 0
+
+  test "media maps round-trip incl. nil":
+    var media = newTable[string, MediaEntry]()
+    media["hero.bmp"] = MediaEntry(origName: "hero.bmp", hash: "aaa",
+      fileName: "uuid-1.webp", bytesOut: 102, width: 2, height: 2, quality: 80)
+    media["clip.wav"] = MediaEntry(origName: "clip.wav", hash: "bbb",
+      fileName: "uuid-2.wav", bytesOut: 844, width: 0, height: 0, quality: 80)
+    var b = initBuffer()
+    b.writeMediaMap(media)
+    b.pos = 0
+    let back = b.readMediaMap()
+    check back.len == 2
+    check back["hero.bmp"].fileName == "uuid-1.webp"
+    check back["hero.bmp"].hash == "aaa"
+    check back["hero.bmp"].bytesOut == 102
+    check back["hero.bmp"].width == 2
+    check back["hero.bmp"].quality == 80
+    check back["clip.wav"].height == 0
+    var b2 = initBuffer()
+    b2.writeMediaMap(nil)
+    b2.pos = 0
+    check b2.readMediaMap().len == 0

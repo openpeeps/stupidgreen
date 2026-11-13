@@ -64,6 +64,16 @@ assets:
   bundle: true
   css: ["bootstrap.min.css", "style.css", "sweetsyntax.css", "print.css"]
   js: ["app.js"]
+media:
+  # Uploaded media (`storage/uploads/`). On `build` (and at startup on
+  # `run`) every file is stripped of metadata tags, renamed to a UUID
+  # and written to `media/` (`_build/media/`, served at `/media/*`).
+  # Images are also converted to WebP (`webpQuality` 1..100).
+  # Reference uploads by bare filename in markdown and `cover`
+  # (`![alt](photo.jpg)`); the build rewrites them to the final
+  # `/media/<uuid>.<ext>` URL. Only `enable: false` disables this.
+  enable: true
+  webpQuality: 80
 feed:
   enable: true
   limit: 20

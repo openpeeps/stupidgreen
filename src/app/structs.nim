@@ -222,6 +222,37 @@ type
     per_page*: int = 10
       ## The number of posts per page
 
+  MediaEntry* = object
+    ## One processed upload: source file in `storage/uploads/` mapped to
+    ## its public output in `media/` (`/media/<uuid>.<ext>`). Persisted in
+    ## the FBE snapshot so rebuilds reuse the same UUID (stable URLs).
+    origName*: string
+      ## Relative path in `storage/uploads/` (e.g. `"photo.jpg"`)
+    hash*: string
+      ## SHA-1 hex of the source bytes (change detection)
+    fileName*: string
+      ## Public output name: `<uuid>.<ext>` (`<uuid>.webp` for images)
+    bytesOut*: int64
+      ## Size of the processed output in bytes
+    width*: int32
+      ## Output image width in px (0 for non-images)
+    height*: int32
+      ## Output image height in px (0 for non-images)
+    quality*: int32
+      ## WebP quality the output was encoded with (images only)
+
+  MediaSettings* = object
+    ## Uploaded media settings (`storage/uploads/` -> `media/`). On
+    ## `build` (and at startup on `run`) every upload is stripped of
+    ## metadata tags, renamed to a UUID and written to `media/`
+    ## (images are also converted to WebP). Posts reference uploads by
+    ## bare filename (`![alt](photo.jpg)`, `cover: "photo.jpg"`); the
+    ## build rewrites them to the final `/media/<uuid>.<ext>` URL.
+    enable*: bool = true
+      ## Whether to process uploads on `build` and `run`
+    webpQuality*: int = 80
+      ## WebP encoding quality for converted images (1..100)
+
   AssetsSettings* = object
     ## Asset bundling settings (`stupidgreen build` and `stupidgreen run`
     ## pipe the declared files through Squeezy into `bundle.css` /
@@ -317,6 +348,8 @@ type
       ## Pagination settings for the blog index
     assets*: AssetsSettings
       ## Asset bundling settings (Squeezy CSS merge + JS bundling on `build`)
+    media*: MediaSettings
+      ## Uploaded media settings (`storage/uploads/` -> `media/`)
     feed*: FeedSettings
       ## Feed-related settings for StupidGreen
     activitypub*: ActivityPubSettings

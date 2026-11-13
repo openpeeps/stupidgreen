@@ -59,6 +59,8 @@ initService Tim[Global]:
         return timBaseUrl & "/" & cur
       if p == "/assets" or p.startsWith("/assets/"):
         return timBaseUrl & p
+      if p == "/media" or p.startsWith("/media/"):
+        return timBaseUrl & p
       for code in globalStupidGreenConfig.supportedLangCodes():
         if p == "/" & code or p.startsWith("/" & code & "/"):
           return timBaseUrl & p

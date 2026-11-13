@@ -30,7 +30,7 @@ import pkg/supranim/network/websocket
 import pkg/supranim/support/slug
 import pkg/threading/rwlock
 
-import ./tim, ./search, ./activitypub, ./syntax, ./dbcodec
+import ./tim, ./search, ./activitypub, ./syntax, ./dbcodec, ./media
 import ../../app/structs
 
 export structs
@@ -52,12 +52,16 @@ initService Markdown[Global]:
         tagNamesByLang*: TableRef[string, TableRef[string, string]] # lang -> tag slug -> name
         categoryNamesByLang*: TableRef[string, TableRef[string, string]] # lang -> category slug -> name
         config*: StupidGreenConfig
+        media*: TableRef[string, MediaEntry] # lowercased basename -> processed upload
 
     var
       contentPath: string     # the `posts/` directory
       pagesPath: string       # the `pages/` directory
       dbFile: string          # the `stupidgreen.db` snapshot file
       watcher*: Watchout
+      mediaWatcher*: Watchout
+      mediaProjectPath: string # project root (uploads live in `storage/uploads/`)
+      mediaDestDir: string     # public `media/` dir served at `/media/*`
       hasChanges: bool
       gMarkdownService*: MarkdownInstance
       wsClients: seq[WsConnection]
@@ -321,6 +325,22 @@ initService Markdown[Global]:
           discard
       true
 
+    proc mediaUrls*(): Table[string, string] =
+      ## In-memory view of the media manifest: lowercased basename ->
+      ## public `/media/<uuid>.<ext>` URL. Used to rewrite author-written
+      ## filename references at cover-parse and render time.
+      result = initTable[string, string]()
+      if gMarkdownService.isNil or gMarkdownService.media.isNil:
+        return
+      for key, e in gMarkdownService.media:
+        if e.fileName.len > 0:
+          result[key] = mediaPublicUrl(e.fileName)
+
+    proc resolveMediaUrl*(raw: string): string =
+      ## Maps an author-written upload reference (bare filename) to its
+      ## public `/media/...` URL, or "" when it names no managed upload.
+      lookupMediaUrl(raw, mediaUrls())
+
     proc parseMarkdownFile(basePath, path: string; isPage = false): Post =
       ## Parses a markdown file into a Post, extracting front matter metadata.
       ## When `isPage` is true, the file is treated as a standalone page.
@@ -413,6 +433,12 @@ initService Markdown[Global]:
       var cover = ""
       if meta.kind == JObject and meta.hasKey("cover"):
         cover = meta["cover"].getStr()
+      if cover.len > 0:
+        # covers may name an upload by bare filename
+        # (`cover: "photo.jpg"`); resolve it to `/media/<uuid>.<ext>`
+        let resolved = resolveMediaUrl(cover)
+        if resolved.len > 0:
+          cover = resolved
       var series = ""
       if meta.kind == JObject and meta.hasKey("series"):
         series = meta["series"].getStr()
@@ -472,8 +498,11 @@ initService Markdown[Global]:
       )
 
     proc renderHtml*(post: Post): string =
-      ## Renders the post's Markdown source into HTML on demand
-      var md = newMarkdown(post.content, markdownOptions)
+      ## Renders the post's Markdown source into HTML on demand.
+      ## Upload references (bare filenames) are rewritten to their
+      ## public `/media/...` URLs before rendering.
+      var md = newMarkdown(rewriteMediaRefs(post.content, mediaUrls()),
+        markdownOptions)
       result = md.toHtml()
 
     proc groupKeyFor(basePath, filePath: string): string =
@@ -641,12 +670,14 @@ initService Markdown[Global]:
       ## in-memory via `rebuildIndex`, and search via `rebuildSearch`)
       b.writeField(1'u16, proc (bb: var Buffer) = bb.writePostMap(inst.posts))
       b.writeField(2'u16, proc (bb: var Buffer) = bb.writePostMap(inst.pages))
+      b.writeField(3'u16, proc (bb: var Buffer) = bb.writeMediaMap(inst.media))
 
     proc handleMarkdownInstanceField(fid: uint16, fsz: int, b: var Buffer,
                                      into: var MarkdownInstance) =
       case fid
       of 1'u16: into.posts = b.readPostMap()
       of 2'u16: into.pages = b.readPostMap()
+      of 3'u16: into.media = b.readMediaMap()
       else: discard
 
     proc encodeMarkdownInstance(inst: MarkdownInstance): Buffer =
@@ -671,6 +702,7 @@ initService Markdown[Global]:
         byCategoryByLang: newTable[string, TableRef[string, seq[Post]]](),
         tagNamesByLang: newTable[string, TableRef[string, string]](),
         categoryNamesByLang: newTable[string, TableRef[string, string]](),
+        media: newTable[string, MediaEntry](),
       )
       var outVer: uint32
       b.decodeRootInto(result, handleMarkdownInstanceField, outVer)
@@ -690,6 +722,7 @@ initService Markdown[Global]:
         byCategoryByLang: newTable[string, TableRef[string, seq[Post]]](),
         tagNamesByLang: newTable[string, TableRef[string, string]](),
         categoryNamesByLang: newTable[string, TableRef[string, string]](),
+        media: newTable[string, MediaEntry](),
       )
 
     proc removeLegacyStoreFiles() =
@@ -715,6 +748,8 @@ initService Markdown[Global]:
           gMarkdownService.posts = inst.posts
         if not inst.pages.isNil:
           gMarkdownService.pages = inst.pages
+        if not inst.media.isNil:
+          gMarkdownService.media = inst.media
       except:
         freshService()
 
@@ -726,6 +761,123 @@ initService Markdown[Global]:
         removeLegacyStoreFiles()
       except:
         discard
+
+    proc processMediaUploads*(projectPath, destDir: string) =
+      ## Scans `<project>/storage/uploads/`, strips metadata tags,
+      ## renames every upload to a UUID and writes it to `destDir`
+      ## (`media/`): images are re-encoded as WebP, anything else keeps
+      ## its lowercased extension. Unchanged files reuse their UUID via
+      ## the FBE manifest (stable URLs); orphan outputs are pruned.
+      ## Any failure (unreadable, corrupt or unencodable file) fails the
+      ## command — raw or broken media is never shipped.
+      if not globalStupidGreenConfig.media.enable:
+        if not gMarkdownService.media.isNil and gMarkdownService.media.len > 0:
+          gMarkdownService.media.clear()
+          saveDb()
+        return
+      let srcDir = uploadsDir(projectPath)
+      createDir(srcDir)
+      createDir(destDir)
+      var quality = globalStupidGreenConfig.media.webpQuality
+      if quality notin 1..100:
+        quality = 80
+      var inputs: seq[string] = @[]
+      for path in walkDirRec(srcDir, yieldFilter = {pcFile},
+                             followFilter = {pcDir}):
+        if not fileExists(path):
+          continue
+        if extractFilename(path).startsWith("."):
+          continue
+        inputs.add(path)
+      inputs.sort()
+      var seen = initTable[string, bool]()
+      var processed, reused = 0
+      for path in inputs:
+        let rel = relativePath(path, srcDir)
+        let ext = rel.splitFile.ext.toLowerAscii()
+        let key = extractFilename(rel).toLowerAscii()
+        if key in seen:
+          displayWarning("Duplicate upload filename `" & rel &
+            "` (first wins for `" & key & "`)")
+          continue
+        seen[key] = true
+        if not isSupportedMediaExt(ext):
+          displayWarning("Skipping unsupported upload `" & rel & "`")
+          continue
+        var data: string
+        try:
+          data = readFile(path)
+        except CatchableError as e:
+          displayError("Could not read upload `" & rel & "`: " & e.msg,
+            quitProcess = true)
+        let hash = mediaHash(data)
+        if gMarkdownService.media.hasKey(key):
+          let prev = gMarkdownService.media[key]
+          if prev.hash == hash and prev.quality == quality.int32 and
+              prev.fileName.len > 0:
+            if not fileExists(destDir / prev.fileName):
+              # output missing (fresh out dir): regenerate the bytes
+              # deterministically under the same UUID
+              try:
+                let r = processUploadBytes(ext, data, quality)
+                let tmp = destDir / prev.fileName & ".tmp"
+                writeFile(tmp, r.output)
+                moveFile(tmp, destDir / prev.fileName)
+                var upd = prev
+                upd.bytesOut = r.output.len.int64
+                upd.width = r.width.int32
+                upd.height = r.height.int32
+                gMarkdownService.media[key] = upd
+              except CatchableError as e:
+                displayError("Could not process upload `" & rel & "`: " & e.msg,
+                  quitProcess = true)
+            inc reused
+            continue
+        var outBytes, outExt: string
+        var w, h = 0
+        try:
+          let r = processUploadBytes(ext, data, quality)
+          outBytes = r.output
+          outExt = r.outExt
+          w = r.width
+          h = r.height
+        except CatchableError as e:
+          displayError("Could not process upload `" & rel & "`: " & e.msg,
+            quitProcess = true)
+        let fileName = newMediaFileName(outExt)
+        try:
+          let tmp = destDir / fileName & ".tmp"
+          writeFile(tmp, outBytes)
+          moveFile(tmp, destDir / fileName)
+        except CatchableError as e:
+          displayError("Could not write media `" & fileName & "`: " & e.msg,
+            quitProcess = true)
+        gMarkdownService.media[key] = MediaEntry(
+          origName: rel,
+          hash: hash,
+          fileName: fileName,
+          bytesOut: outBytes.len.int64,
+          width: w.int32,
+          height: h.int32,
+          quality: quality.int32
+        )
+        inc processed
+      # prune orphan outputs (a re-upload mints a new UUID; the old file
+      # must not accumulate). Everything referenced stays, including
+      # entries whose source was deleted (their URLs keep working).
+      var live = initTable[string, bool]()
+      for _, e in gMarkdownService.media:
+        if e.fileName.len > 0:
+          live[e.fileName] = true
+      for kind, path in walkDir(destDir):
+        if kind == pcFile and not live.hasKey(extractFilename(path)):
+          try: removeFile(path)
+          except CatchableError:
+            display("Could not prune orphan media: " & extractFilename(path))
+      saveDb()
+      if inputs.len > 0:
+        display("Media: " & $processed & " processed, " & $reused &
+          " reused (" & $gMarkdownService.media.len & " total)")
 
     proc llmsTxtContent*(pagesPath: string, lang = ""): string =
       ## Extracts the contents of the project's `pages/llms.md` file as plain
@@ -863,6 +1015,22 @@ initService Markdown[Global]:
     proc onFound(file: watchout.File) =
       ## Callback when a markdown file is found
       discard
+
+    proc onMediaChange(file: watchout.File) =
+      ## Callback when an upload changes: reprocess uploads (unchanged
+      ## files reuse their UUID) and live-reload the browser
+      let path = file.getPath()
+      if not fileExists(path) or extractFilename(path).startsWith("."):
+        return
+      writeWith changeLocker:
+        processMediaUploads(mediaProjectPath, mediaDestDir)
+      notifyClients()
+
+    proc onMediaDelete(file: watchout.File) =
+      ## Callback when an upload is deleted: entries are kept (their
+      ## URLs keep working), the browser just live-reloads
+      discard file.getPath()
+      notifyClients()
 
     proc onChange(file: watchout.File) =
       ## Callback when a markdown file is changed
@@ -1032,27 +1200,31 @@ initService Markdown[Global]:
 
     proc resolvePostRefs*(content: string): string =
       ## Replaces `@<post>.md` references with portable Markdown links
-      ## (`[title](url)`). Unknown references are left as plain text.
+      ## (`[title](url)`), upload filenames with their public
+      ## `/media/...` URLs and the front-matter `cover:` value with its
+      ## public URL. Unknown references are left as plain text.
       ## Used for the "Copy as Markdown" share payload so copied content
       ## stays meaningful outside StupidGreen.
-      result = newStringOfCap(content.len)
+      let urls = mediaUrls()
+      let src = rewriteFrontMatterCover(rewriteMediaRefs(content, urls), urls)
+      result = newStringOfCap(src.len)
       var i = 0
-      while i < content.len:
-        if content[i] == '@' and (i == 0 or content[i - 1] != '\\'):
+      while i < src.len:
+        if src[i] == '@' and (i == 0 or src[i - 1] != '\\'):
           var j = i + 1
           var name = ""
-          while j < content.len and content[j] in {'a'..'z', 'A'..'Z', '0'..'9',
+          while j < src.len and src[j] in {'a'..'z', 'A'..'Z', '0'..'9',
                                                   '.', '_', '-', '/'}:
-            name.add(content[j])
+            name.add(src[j])
             inc j
           if name.endsWith(".md") and name.len > 3 and
-             (j >= content.len or content[j] notin {'a'..'z', 'A'..'Z', '0'..'9', '_', '-'}):
+             (j >= src.len or src[j] notin {'a'..'z', 'A'..'Z', '0'..'9', '_', '-'}):
             let post = findPostRef(name)
             if post.meta.url.len > 0:
               result.add("[" & post.meta.title & "](" & post.meta.url & ")")
               i = j
               continue
-        result.add(content[i])
+        result.add(src[i])
         inc i
 
     proc setupMarkdownOptions() =
@@ -1077,8 +1249,9 @@ initService Markdown[Global]:
       highlight_strip_lines = globalStupidGreenConfig.content.highlight_strip_lines
       markdownOptions.codeBlockTransform = highlightCode
 
-    proc initMarkdownInstance*(app: Application, dbPath: string) =
-      ## Loads the FBE snapshot and scans content (used by `build`)
+    proc initMarkdownInstance*(app: Application, dbPath, mediaDestDir: string) =
+      ## Loads the FBE snapshot, processes uploads into `mediaDestDir`
+      ## and scans content (used by `build`)
       dbFile = dbPath
       contentPath = app.applicationPaths.getInstallationPath / "posts"
       pagesPath = app.applicationPaths.getInstallationPath / "pages"
@@ -1095,6 +1268,8 @@ initService Markdown[Global]:
       # deleted.
       setupMarkdownOptions()
       loadFromStore()
+      # uploads first: covers resolve against the manifest at scan time
+      processMediaUploads(app.applicationPaths.getInstallationPath, mediaDestDir)
 
     proc init*(app: Application) =
       ## Initialize the Markdown service and start monitoring files
@@ -1119,6 +1294,12 @@ initService Markdown[Global]:
 
       loadFromStore()
 
+      # uploads first: covers resolve against the manifest at scan time;
+      # outputs land in `cache/media/`, served at `/media/*`
+      mediaProjectPath = app.applicationPaths.getInstallationPath
+      mediaDestDir = mediaProjectPath / "cache" / mediaDirName
+      processMediaUploads(mediaProjectPath, mediaDestDir)
+
       # Create a new Watchout instance to monitor markdown files
       let watchDirs =
         if globalStupidGreenConfig.mode == modePages: @[pagesPath]
@@ -1128,6 +1309,12 @@ initService Markdown[Global]:
       watcher.onFound = onFound
       watcher.onDelete = onDelete
       watcher.start() # in the background (new thread)
+
+      # Watch the uploads drop zone (all files, not just markdown)
+      mediaWatcher = newWatchout(uploadsDir(mediaProjectPath))
+      mediaWatcher.onChange = onMediaChange
+      mediaWatcher.onDelete = onMediaDelete
+      mediaWatcher.start() # in the background (new thread)
 
       # initial scan of existing markdown files
       scanMarkdownFiles(contentPath, pagesPath)

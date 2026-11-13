@@ -28,7 +28,7 @@ export fbe.Buffer, fbe.initBuffer
 const
   DbMagic* = "STUPIDGREEN1"
     ## File signature written at the start of every `.db` file
-  DbCodecVersion*: uint32 = 2
+  DbCodecVersion*: uint32 = 3
     ## Version of the codec layout below. Bump when field ids or the
     ## envelope format change in an incompatible way.
   StupidGreenDbVersion* = "0.1.0"
@@ -321,6 +321,58 @@ proc writePost*(b: var Buffer, p: Post) =
 proc readPost*(b: var Buffer): Post =
   var outVer: uint32
   b.decodeInnerInto(result, handlePostField, outVer)
+
+# ---------------------------------------------------------------------------
+# MediaEntry (processed upload: source name -> `/media/<uuid>.<ext>`)
+# ---------------------------------------------------------------------------
+
+proc writeMediaEntryFields(b: var Buffer, m: MediaEntry) =
+  b.writeField(1'u16, proc (bb: var Buffer) = bb.writeString(m.origName))
+  b.writeField(2'u16, proc (bb: var Buffer) = bb.writeString(m.hash))
+  b.writeField(3'u16, proc (bb: var Buffer) = bb.writeString(m.fileName))
+  b.writeField(4'u16, proc (bb: var Buffer) = bb.writeInt64LE(m.bytesOut))
+  b.writeField(5'u16, proc (bb: var Buffer) = bb.writeInt32LE(m.width))
+  b.writeField(6'u16, proc (bb: var Buffer) = bb.writeInt32LE(m.height))
+  b.writeField(7'u16, proc (bb: var Buffer) = bb.writeInt32LE(m.quality))
+
+proc handleMediaEntryField(fid: uint16, fsz: int, b: var Buffer, into: var MediaEntry) =
+  case fid
+  of 1'u16: into.origName = b.readString()
+  of 2'u16: into.hash = b.readString()
+  of 3'u16: into.fileName = b.readString()
+  of 4'u16: into.bytesOut = b.readInt64LE()
+  of 5'u16: into.width = b.readInt32LE()
+  of 6'u16: into.height = b.readInt32LE()
+  of 7'u16: into.quality = b.readInt32LE()
+  else: discard
+
+proc writeMediaEntry*(b: var Buffer, m: MediaEntry) =
+  b.beginInnerStruct(DbCodecVersion)
+  writeMediaEntryFields(b, m)
+  b.endInnerStruct()
+
+proc readMediaEntry*(b: var Buffer): MediaEntry =
+  var outVer: uint32
+  b.decodeInnerInto(result, handleMediaEntryField, outVer)
+
+# ---------------------------------------------------------------------------
+# Media maps (lowercased basename -> MediaEntry)
+# ---------------------------------------------------------------------------
+
+proc writeMediaMap*(b: var Buffer, t: TableRef[string, MediaEntry]) =
+  let items =
+    if t.isNil: newSeq[tuple[key: string, val: MediaEntry]]()
+    else: toSeq(pairs(t))
+  writeMap[string, MediaEntry](b, items,
+    proc (bb: var Buffer, k: string) = bb.writeString(k),
+    proc (bb: var Buffer, m: MediaEntry) = bb.writeMediaEntry(m))
+
+proc readMediaMap*(b: var Buffer): TableRef[string, MediaEntry] =
+  result = newTable[string, MediaEntry]()
+  for kv in readMap[string, MediaEntry](b,
+      proc (bb: var Buffer): string = bb.readString(),
+      proc (bb: var Buffer): MediaEntry = bb.readMediaEntry()):
+    result[kv.key] = kv.val
 
 # ---------------------------------------------------------------------------
 # Post maps (URL -> Post)

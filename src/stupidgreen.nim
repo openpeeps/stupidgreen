@@ -10,7 +10,7 @@ import pkg/supranim
 import pkg/powpow as pw
 
 import ./app/[structs, cli_commands]
-import ./service/provider/activitypub
+import ./service/provider/[activitypub, media]
 
 initApp(skipLocalConfig = true):
   config do:
@@ -101,6 +101,29 @@ initApp(skipLocalConfig = true):
   # The application will be available at the specified port.
   #
   run do(app: Application):
+    # Serve processed uploads (`<project>/cache/media/`) at `/media/*`.
+    # The `serveAssets "assets"` mount only covers `/assets/*` (single
+    # prefix), so chain a media branch in front of it.
+    let prevAssetsHandler = app[].assetsHandler
+    app.withAssetsHandler:
+      proc (req: var Request, res: var Response, foundRes: var bool) =
+        if req.path == "/media" or req.path.startsWith("/media/"):
+          var rel = if req.path == "/media": ""
+                    else: req.path[mediaUrlPrefix.len .. ^1]
+          let q = rel.find('?')
+          if q >= 0:
+            rel = rel[0 ..< q]
+          rel = normalizedPath(rel.strip(chars = {'/'}, leading = true))
+          if rel.len > 0 and not rel.startsWith(".") and rel != ".." and
+              not rel.startsWith(".." / ""):
+            let fpath = stupidGreenProjectPath / "cache" / mediaDirName / rel
+            if fileExists(fpath):
+              req.sendAssetFile(fpath, res.getHeaders())
+              foundRes = true
+          return
+        if prevAssetsHandler != nil:
+          prevAssetsHandler(req, res, foundRes)
+
     # StupidGreen WebSocket endpoint for live-reloading.
     if enableBrowserSync:
       App.server.registerCallback("/ws",

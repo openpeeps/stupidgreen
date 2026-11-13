@@ -15,7 +15,7 @@ import pkg/supranim/support/slug
 
 import ./structs
 import pkg/supranim/service/storage
-import ../service/provider/[markdown, tim, search, feed, activitypub, assets, bundleassets]
+import ../service/provider/[markdown, tim, search, feed, activitypub, assets, bundleassets, media]
 
 const
   tpl = staticRead(storagePath / "stubs" / "template_stupidgreen.config.yaml")
@@ -93,26 +93,42 @@ proc loadStupidGreen(projectPath: string) =
   # `bundleBuildAssets`), so no filenames are hardcoded here.
   try:
     var hasBundleKey = false
+    var hasMediaEnableKey = false
     if isJson:
       let node = fromJson(rawConfig)
       if node != nil and node.kind == JObject and node.fields.hasKey("assets"):
         let sub = node.fields["assets"]
         hasBundleKey = sub != nil and sub.kind == JObject and
           sub.fields.hasKey("bundle")
+      if node != nil and node.kind == JObject and node.fields.hasKey("media"):
+        let msub = node.fields["media"]
+        hasMediaEnableKey = msub != nil and msub.kind == JObject and
+          msub.fields.hasKey("enable")
     else:
       let node = parseYAMLNode(rawConfig)
       if node != nil and node.kind == yamlObject and node.objValue.hasKey("assets"):
         let sub = node.objValue["assets"]
         hasBundleKey = sub != nil and sub.kind == yamlObject and
           sub.objValue.hasKey("bundle")
+      if node != nil and node.kind == yamlObject and node.objValue.hasKey("media"):
+        let msub = node.objValue["media"]
+        hasMediaEnableKey = msub != nil and msub.kind == yamlObject and
+          msub.objValue.hasKey("enable")
     if not hasBundleKey:
       # no section, or a section without the flag: bundling is on unless
       # explicitly disabled (an explicit `bundle: false` has the key).
       globalStupidGreenConfig.assets.bundle = true
+    if not hasMediaEnableKey:
+      # same zero-value problem: uploads are processed on `build` and
+      # `run` unless explicitly disabled with `media.enable: false`.
+      globalStupidGreenConfig.media.enable = true
   except CatchableError:
     # unparseable here: the typed parse above already succeeded, so leave
     # the parsed values untouched rather than guessing.
     discard
+  if globalStupidGreenConfig.media.webpQuality notin 1..100:
+    # absent or out of range: fall back to the default quality
+    globalStupidGreenConfig.media.webpQuality = 80
 
 const defaultThemeName* = "default"
   ## Name of the built-in fallback theme shipped with StupidGreen
@@ -254,7 +270,9 @@ proc materializeAssets*(destDir: string, cfg: AssetsSettings) =
     consumed = resolveCssInputs(staging, cfg.css) &
       resolveJsInputs(staging, cfg.js)
 
-  # copy everything that is not merged into a bundle
+  # copy everything that is not merged into a bundle.
+  # (`media/` is the processed-uploads output dir, never a theme or
+  # project asset source: it is handled by the media pipeline.)
   for fpath in walkDirRec(staging,
       yieldFilter = {pcFile, pcLinkToFile},
       followFilter = {pcDir, pcLinkToDir}):
@@ -262,6 +280,8 @@ proc materializeAssets*(destDir: string, cfg: AssetsSettings) =
       continue
     let rel = relativePath(fpath, staging)
     if extractFilename(rel).startsWith(".") or rel in consumed:
+      continue
+    if rel == mediaDirName or rel.startsWith(mediaDirName / ""):
       continue
     let dest = destDir / rel
     try:
@@ -303,6 +323,10 @@ proc newCommand*(v: Values) =
     writeFile(dirPath / "stupidgreen.config.yaml", configText)
   createDir(dirPath / "pages")
   createDir(dirPath / "cache")
+  createDir(uploadsDir(dirPath))
+  let gitkeep = uploadsDir(dirPath) / ".gitkeep"
+  if not fileExists(gitkeep):
+    writeFile(gitkeep, "")
   if pagesMode:
     writeFile(dirPath / "pages" / "index.md", defaultHomePage)
   else:
@@ -514,7 +538,7 @@ proc buildCommand*(v: Values) =
     else:
       installPath / "_build"
 
-  app.initMarkdownInstance(dbFile)
+  app.initMarkdownInstance(dbFile, outputPath / mediaDirName)
   scanMarkdownFiles(postsPath, pagesPath)
 
   tim.buildSetup(

@@ -25,6 +25,8 @@
   lists merged into `cache/bundle.css` + `cache/bundle.js` (bundled
   sources are never copied as standalone files)
 - Backend **code highlighting** with line numbers (no client script)
+- Media **uploads** (`storage/uploads/` → `/media/<uuid>.webp`):
+  metadata stripped, UUID-renamed, images converted to WebP
 - **Pages-only mode** (`mode: pages`): custom-route sites without the
   blogging system, with per-page layout views
 - Easy to extend with custom **CSS** and **JS**
@@ -60,6 +62,8 @@ my-blog/
 │       ├── index.md         # /projects
 │       └── demo.md          # /projects/demo
 ├── assets/                  # optional `style.css` override
+├── storage/
+│   └── uploads/               # media drop zone (`photo.jpg` -> `/media/<uuid>.webp`)
 └── themes/                  # Tim themes (see Themes below)
     └── default/             # built-in theme, seeded by `stupidgreen new`
         ├── theme.yaml       # theme manifest (name, version, author, ...)
@@ -211,6 +215,45 @@ behavior automatically: bundling is on and every stylesheet/script is
 discovered. The dev server (`run`) rebuilds the bundles at startup, so
 restart it to pick up asset edits.
 
+### Media uploads
+Drop files into `storage/uploads/` and reference them by bare filename
+in markdown and `cover` (`![alt](photo.jpg)`, `cover: "photo.jpg"`).
+On `build` — and at startup on `run` — every upload is stripped of
+metadata tags (via [Striptease](https://github.com/openpeeps/striptease)),
+renamed to a UUID and written to `media/` (`_build/media/`, served at
+`/media/*`; `cache/media/` on `run`). Images are also converted to
+WebP (via [image](https://github.com/nimbase/image)); anything else
+keeps its lowercased extension (`<uuid>.mp4`, `<uuid>.wav`). Animated
+GIFs stay `.gif` (a conversion would keep the first frame only).
+References are rewritten to the final `/media/<uuid>.<ext>` URL at
+render time; unchanged files reuse their UUID (stable URLs, tracked in
+`storage/stupidgreen.db`), orphan outputs are pruned, and any failure
+(unreadable, corrupt or unencodable file) fails the command.
+
+```yaml
+# stupidgreen.config.yaml
+media:
+  enable: true      # opt out with `false` (references stay raw)
+  webpQuality: 80   # WebP quality for converted images (1..100)
+```
+
+```markdown
+---
+title: "Hello World"
+date: 2026-01-15
+tags: [nim, blogging]
+categories: [tutorial]
+author: "George Lemon"
+excerpt: "Optional custom excerpt"  # overrides the auto-generated one
+cover: "sunset.jpg"  # an upload: rewritten to /media/<uuid>.webp
+draft: false
+---
+
+Here is the sunset:
+
+![Sunset over the hills](sunset.jpg)
+```
+
 ### Post front matter
 
 ```markdown
@@ -221,9 +264,14 @@ tags: [nim, blogging]
 categories: [tutorial]
 author: "George Lemon"
 excerpt: "Optional custom excerpt"  # overrides the auto-generated one
-cover: "/cache/cover.jpg"
+cover: "sunset.jpg"  # an upload (`storage/uploads/`): rewritten to /media/<uuid>.webp
 draft: false
 ---
+```
+
+Here is the sunset:
+
+![Sunset over the hills](sunset.jpg)
 ```
 
 ### Pages

@@ -20,6 +20,9 @@ requires "watchout >= 0.2.2"
 requires "iconim >= 0.1.0"
 requires "activitypub >= 0.1.0"
 requires "squeezy >= 0.1.1"
+requires "striptease >= 0.2.0"
+requires "image >= 0.1.0"
+requires "checksums >= 0.2.0"
 
 # Supra is not really a dependency but we want to ensure
 # it's available when building the release version of StupidGreen
