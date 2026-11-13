@@ -881,10 +881,10 @@ initService Markdown[Global]:
         if kind == pcFile and not live.hasKey(extractFilename(path)):
           try: removeFile(path)
           except CatchableError:
-            display("Could not prune orphan media: " & extractFilename(path))
+            displayInfo("Could not prune orphan media: " & extractFilename(path))
       saveDb()
       if inputs.len > 0:
-        display("Media: " & $processed & " processed, " & $reused &
+        displayInfo("Media: " & $processed & " processed, " & $reused &
           " reused (" & $gMarkdownService.media.len & " total)")
         flushFile(stdout)
 

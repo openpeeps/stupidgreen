@@ -164,7 +164,7 @@ proc bundleBuildAssets*(assetsDir: string, cfg: AssetsSettings) =
       displayError("Bundled CSS failed validation (`assets/" &
         cssBundleName & "`):\n" & cssErrors.join("\n"), quitProcess = true)
     writeFile(assetsDir / cssBundleName, merged)
-    display("Bundled CSS: " & cssBundleName &
+    displayInfo("Bundled CSS: " & cssBundleName &
       " (" & $merged.len & " bytes, was " & $rawSize & " bytes)")
   proc emitJs(rel, path, code: string, rawSize: int64) =
     ## Validates and writes one bundled script. Squeezy degrades to raw
@@ -181,7 +181,7 @@ proc bundleBuildAssets*(assetsDir: string, cfg: AssetsSettings) =
         "`, keeping the raw file is not an option):\n" &
         jsErrors.join("\n"), quitProcess = true)
     writeFile(path, code)
-    display("Bundled JS: " & rel &
+    displayInfo("Bundled JS: " & rel &
       " (" & $code.len & " bytes, was " & $rawSize & " bytes)")
 
   block:
