@@ -821,6 +821,9 @@ initService Markdown[Global]:
             if not fileExists(destDir / prev.fileName):
               # output missing (fresh out dir): regenerate the bytes
               # deterministically under the same UUID
+              display("Media: `" & rel & "` -> regenerating `/media/" &
+                prev.fileName & "`...")
+              flushFile(stdout)
               try:
                 let r = processUploadBytes(ext, data, quality, maxDim)
                 let tmp = destDir / prev.fileName & ".tmp"
@@ -838,6 +841,9 @@ initService Markdown[Global]:
             continue
         var outBytes, outExt: string
         var w, h = 0
+        display("Media: processing `" & rel & "` (" & $data.len & " bytes)...")
+        flushFile(stdout) # the WebP encode below can take tens of
+                          # seconds for large photos on first run
         try:
           let r = processUploadBytes(ext, data, quality, maxDim)
           outBytes = r.output
@@ -850,8 +856,7 @@ initService Markdown[Global]:
         let fileName = newMediaFileName(outExt)
         display("Media: `" & rel & "` -> `/media/" & fileName & "`" &
           (if w > 0: " (" & $w & "x" & $h & ")" else: ""))
-        flushFile(stdout) # real-time progress: encoding one photo
-                          # can take tens of seconds on first run)
+        flushFile(stdout)
         try:
           let tmp = destDir / fileName & ".tmp"
           writeFile(tmp, outBytes)
