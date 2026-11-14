@@ -40,9 +40,12 @@ proc stripJsSourceMapRef*(code: string): string =
       break
     result = result[0 ..< s] & result[e .. ^1]
 
-proc resolveCssInputs*(assetsDir: string, listed: seq[string]): seq[string] =
+proc resolveCssInputs*(assetsDir: string, listed: seq[string];
+    quitOnError = true): seq[string] =
   ## Full CSS input list for the merge. `listed` files come first, in
-  ## order (a missing one fails the command); then every other `*.css`
+  ## order (a missing one fails the command, or — with
+  ## `quitOnError = false` on the dev watcher path — warns and skips
+  ## bundling so the previous output stands); then every other `*.css`
   ## under `assetsDir` is appended automatically — vendored `*.min.css`
   ## first, then the rest, each alphabetical. `bundle.css` itself is never
   ## an input (a previous run's bundle may sit in the public dir), and
@@ -50,8 +53,12 @@ proc resolveCssInputs*(assetsDir: string, listed: seq[string]): seq[string] =
   result = @[]
   for rel in listed:
     if not fileExists(assetsDir / rel):
-      displayError("Asset not found: `assets/" & rel &
-        "` (listed under `assets.css`)", quitProcess = true)
+      if quitOnError:
+        displayError("Asset not found: `assets/" & rel &
+          "` (listed under `assets.css`)", quitProcess = true)
+      displayWarning("Asset not found: `assets/" & rel &
+        "` (listed under `assets.css`), skipping CSS bundle")
+      return @[]
     if rel notin result:
       result.add(rel)
   var mins, rest: seq[string] = @[]
@@ -73,9 +80,12 @@ proc resolveCssInputs*(assetsDir: string, listed: seq[string]): seq[string] =
   result.add(mins.sorted())
   result.add(rest.sorted())
 
-proc resolveJsInputs*(assetsDir: string, listed: seq[string]): seq[string] =
+proc resolveJsInputs*(assetsDir: string, listed: seq[string];
+    quitOnError = true): seq[string] =
   ## Full JS input list for the merge. `listed` files come first, in
-  ## order (a missing one fails the command); then every other `*.js`
+  ## order (a missing one fails the command, or — with
+  ## `quitOnError = false` on the dev watcher path — warns and skips
+  ## bundling so the previous output stands); then every other `*.js`
   ## under `assetsDir` is appended automatically — vendored `*.min.js`
   ## first, then the rest, each alphabetical. `bundle.js` itself and
   ## sourcemaps are never inputs (a previous run's bundle may sit in the
@@ -83,8 +93,12 @@ proc resolveJsInputs*(assetsDir: string, listed: seq[string]): seq[string] =
   result = @[]
   for rel in listed:
     if not fileExists(assetsDir / rel):
-      displayError("Asset not found: `assets/" & rel &
-        "` (listed under `assets.js`)", quitProcess = true)
+      if quitOnError:
+        displayError("Asset not found: `assets/" & rel &
+          "` (listed under `assets.js`)", quitProcess = true)
+      displayWarning("Asset not found: `assets/" & rel &
+        "` (listed under `assets.js`), skipping JS bundle")
+      return @[]
     if rel notin result:
       result.add(rel)
   var mins, rest: seq[string] = @[]
@@ -118,25 +132,39 @@ proc stripSourceMapRef*(code: string): string =
     if e < 0: break
     result = result[0 ..< s] & result[e + 2 .. ^1]
 
-proc bundleBuildAssets*(assetsDir: string, cfg: AssetsSettings) =
+proc bundleBuildAssets*(assetsDir: string, cfg: AssetsSettings,
+    quitOnError = true, quiet = false) =
   ## Runs the Squeezy pipeline over a merged `assets/` dir — the build
   ## output dir for `build`, the public `assets/` dir for `run`.
-  let cssInputs = resolveCssInputs(assetsDir, cfg.css)
+  ## `quitOnError = false` (the dev watcher path) reports failures
+  ## without killing the server, so the next save can retry; the
+  ## previous bundles are left standing. `quiet = true` swaps the
+  ## styled summaries for plain echoes.
+  proc summarize(msg: string) =
+    if quiet: echo msg
+    else: displayInfo(msg)
+  proc failBundle(msg: string) =
+    if quitOnError:
+      displayError(msg, quitProcess = true)
+    displayWarning(msg)
+  let cssInputs = resolveCssInputs(assetsDir, cfg.css, quitOnError)
   if cssInputs.len > 0:
     var outParts: seq[string] = @[]
     var customBuf: seq[string] = @[]
     var rawSize = 0
-    proc flushCustom() =
-      if customBuf.len == 0: return
+    proc flushCustom(): bool =
+      if customBuf.len == 0: return true
       var minified = ""
       try:
         minified = minify(customBuf.join("\n"), "css",
           BundleConfig(minify: true))
       except CatchableError as e:
-        displayError("Could not bundle CSS into `assets/" & cssBundleName &
-          "`: " & e.msg, quitProcess = true)
+        failBundle("Could not bundle CSS into `assets/" & cssBundleName &
+          "`: " & e.msg)
+        return false
       outParts.add(minified)
       customBuf = @[]
+      true
     for rel in cssInputs:
       let path = assetsDir / rel
       rawSize += getFileSize(path).int
@@ -145,11 +173,13 @@ proc bundleBuildAssets*(assetsDir: string, cfg: AssetsSettings) =
         # raw to preserve bytes and skip re-serializing a huge file
         # through the parser. Listed order is kept, so keep these first
         # (cascade + `@charset` must stay at the top).
-        flushCustom()
+        if not flushCustom():
+          return
         outParts.add(readFile(path).strip().stripSourceMapRef().strip())
       else:
         customBuf.add(readFile(path))
-    flushCustom()
+    if not flushCustom():
+      return
     let merged = outParts.join("\n")
     # Squeezy degrades to raw passthrough instead of raising on some
     # inputs, so validate the emitted output: a broken bundle must
@@ -157,14 +187,15 @@ proc bundleBuildAssets*(assetsDir: string, cfg: AssetsSettings) =
     let cssErrors =
       try: validateCss(merged)
       except CatchableError as e:
-        displayError("Could not validate `assets/" & cssBundleName &
-          "`: " & e.msg, quitProcess = true)
+        failBundle("Could not validate `assets/" & cssBundleName &
+          "`: " & e.msg)
         @["validation crashed"]
     if cssErrors.len > 0:
-      displayError("Bundled CSS failed validation (`assets/" &
-        cssBundleName & "`):\n" & cssErrors.join("\n"), quitProcess = true)
+      failBundle("Bundled CSS failed validation (`assets/" &
+        cssBundleName & "`):\n" & cssErrors.join("\n"))
+      return
     writeFile(assetsDir / cssBundleName, merged)
-    displayInfo("Bundled CSS: " & cssBundleName &
+    summarize("Bundled CSS: " & cssBundleName &
       " (" & $merged.len & " bytes, was " & $rawSize & " bytes)")
   proc emitJs(rel, path, code: string, rawSize: int64) =
     ## Validates and writes one bundled script. Squeezy degrades to raw
@@ -173,19 +204,20 @@ proc bundleBuildAssets*(assetsDir: string, cfg: AssetsSettings) =
     let jsErrors =
       try: validateJs(code)
       except CatchableError as e:
-        displayError("Could not validate `assets/" & rel &
-          "`: " & e.msg, quitProcess = true)
+        failBundle("Could not validate `assets/" & rel &
+          "`: " & e.msg)
         @["validation crashed"]
     if jsErrors.len > 0:
-      displayError("Bundled JS failed validation (`assets/" & rel &
+      failBundle("Bundled JS failed validation (`assets/" & rel &
         "`, keeping the raw file is not an option):\n" &
-        jsErrors.join("\n"), quitProcess = true)
+        jsErrors.join("\n"))
+      return
     writeFile(path, code)
-    displayInfo("Bundled JS: " & rel &
+    summarize("Bundled JS: " & rel &
       " (" & $code.len & " bytes, was " & $rawSize & " bytes)")
 
   block:
-    let jsInputs = resolveJsInputs(assetsDir, cfg.js)
+    let jsInputs = resolveJsInputs(assetsDir, cfg.js, quitOnError)
     if jsInputs.len > 0:
       # one script: every source is minified on its own (exports/imports
       # stripped — these are classic page scripts, not ES modules) and the
@@ -207,8 +239,9 @@ proc bundleBuildAssets*(assetsDir: string, cfg: AssetsSettings) =
           try:
             code = jsminifier.minifyJs(readFile(path), genOpts).code
           except CatchableError as e:
-            displayError("Could not bundle `assets/" & rel &
-              "`: " & e.msg, quitProcess = true)
+            failBundle("Could not bundle `assets/" & rel &
+              "`: " & e.msg)
+            return
           parts.add(code)
       let code = parts.join("\n;\n") & "\n"
       emitJs(jsBundleName, assetsDir / jsBundleName, code, rawSize.int64)

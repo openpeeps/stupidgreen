@@ -212,8 +212,8 @@ safe to delete) and served from there.
 
 Existing projects (whose config has no `assets` section) get the same
 behavior automatically: bundling is on and every stylesheet/script is
-discovered. The dev server (`run`) rebuilds the bundles at startup, so
-restart it to pick up asset edits.
+discovered. The dev server (`run`) watches theme assets: CSS/JS saves
+rebuild the bundles and reload the browser, no restart needed.
 
 ### Media uploads
 Drop files into `storage/uploads/` and reference them by bare filename

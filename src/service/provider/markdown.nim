@@ -1017,7 +1017,10 @@ initService Markdown[Global]:
     proc onError*(ws: WsConnection, err: string) =
       discard
 
-    proc notifyClients() =
+    proc notifyClients*() =
+      ## Pushes a live-reload ping (`"1"`) to connected browsers.
+      ## Exported for the asset watcher: rebuilt bundles reload the
+      ## same way edited markdown does.
       {.gcsafe.}:
         writeWith changeLocker:
           hasChanges = false

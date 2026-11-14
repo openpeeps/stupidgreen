@@ -12,6 +12,8 @@ import pkg/supranim/core/[application, paths]
 import pkg/kapsis/[runtime, cli]
 import pkg/kapsis/interactive/prompts
 import pkg/supranim/support/slug
+import pkg/watchout
+import pkg/threading/rwlock
 
 import ./structs
 import pkg/supranim/service/storage
@@ -263,12 +265,15 @@ proc copyDiskToDir*(diskName, destDir: string): int =
     except CatchableError:
       display("Could not copy asset: " & e.path)
 
-proc materializeAssets*(destDir: string, cfg: AssetsSettings) =
+proc materializeAssets*(destDir: string, cfg: AssetsSettings,
+    quitOnError = true, quiet = false) =
   ## Fills `destDir` with the site's public assets: every theme/project
   ## asset is copied there (fallback theme, active theme, then project —
   ## later copies win), EXCEPT files consumed by bundling. The bundles are
   ## generated from a staging dir and land as `bundle.css` / `bundle.js`,
   ## so sources never ship as standalone files next to them.
+  ## `quitOnError = false` (dev watcher path) reports failures without
+  ## killing the server; `quiet = true` swaps styled summaries for echoes.
   createDir(destDir)
   let staging = createTempDir("stupidgreen_bundle_", "")
   defer: removeDir(staging)
@@ -279,8 +284,8 @@ proc materializeAssets*(destDir: string, cfg: AssetsSettings) =
 
   var consumed: seq[string] = @[]
   if cfg.bundle:
-    consumed = resolveCssInputs(staging, cfg.css) &
-      resolveJsInputs(staging, cfg.js)
+    consumed = resolveCssInputs(staging, cfg.css, quitOnError) &
+      resolveJsInputs(staging, cfg.js, quitOnError)
 
   # copy everything that is not merged into a bundle.
   # (`media/` is the processed-uploads output dir, never a theme or
@@ -303,10 +308,69 @@ proc materializeAssets*(destDir: string, cfg: AssetsSettings) =
       display("Could not copy asset: " & rel)
 
   if cfg.bundle:
-    bundleBuildAssets(staging, cfg)
+    bundleBuildAssets(staging, cfg, quitOnError, quiet)
     for name in [cssBundleName, jsBundleName]:
       if fileExists(staging / name):
         copyFile(staging / name, destDir / name)
+
+var assetRebuildLock = createRwLock()
+  ## Serializes dev asset rebuilds: the CSS and JS watchers run on
+  ## their own threads, and a multi-file save can fire both at once.
+
+proc refreshAssetCache(projectPath: string) =
+  ## Rebuilds `cache/` and re-runs the bundle pipeline, then reloads
+  ## connected browsers. Runs on a file-watcher thread; failures are
+  ## reported without killing the server so the next save can retry
+  ## (the previous bundles are left standing).
+  writeWith assetRebuildLock:
+    try:
+      materializeAssets(projectPath / "cache",
+        globalStupidGreenConfig.assets,
+        quitOnError = false, quiet = true)
+      echo "Assets rebuilt, browsers reloaded"
+      notifyClients()
+    except CatchableError as e:
+      echo "Asset rebuild failed: " & e.msg
+
+proc watchThemeAssets*(projectPath: string) =
+  ## Watches the active (and fallback) theme asset dirs for CSS/JS
+  ## changes in the background: any change, addition or deletion
+  ## rebuilds `cache/`, re-runs the bundle pipeline and reloads
+  ## browsers. Only theme source dirs are watched — `cache/` itself
+  ## never is, so generated files can't trigger rebuild loops
+  ## (`media/` uploads have their own watcher + pipeline).
+  var watchDirs: seq[string] = @[]
+  let activeDir = projectPath / "themes" / activeThemeName() / "assets"
+  if dirExists(activeDir):
+    watchDirs.add(activeDir)
+  let defaultDir = projectPath / "themes" / defaultThemeName / "assets"
+  if activeThemeName() != defaultThemeName and dirExists(defaultDir):
+    watchDirs.add(defaultDir)
+  if watchDirs.len == 0:
+    return
+  proc onAssetEvent(file: watchout.File) =
+    let path = file.getPath()
+    let name = extractFilename(path)
+    if name == cssBundleName or name == jsBundleName:
+      return # pipeline output, not a source edit
+    echo "Asset changed: " & path
+    refreshAssetCache(projectPath)
+  proc onAssetDelete(file: watchout.File) =
+    let path = file.getPath()
+    let name = extractFilename(path)
+    if name == cssBundleName or name == jsBundleName:
+      return
+    echo "Asset deleted: " & path
+    refreshAssetCache(projectPath)
+  # Watchout filters take a single glob, so CSS and JS get one
+  # instance each sharing the same handlers.
+  for pattern in ["*.css", "*.js"]:
+    var w = newWatchout(watchDirs, some(pattern))
+    w.onChange = onAssetEvent
+    w.onFound = onAssetEvent
+    w.onDelete = onAssetDelete
+    w.start()
+  displayInfo("Watching theme assets for changes (" & watchDirs.join(", ") & ")")
 
 proc seedStorageLocale*(projectPath: string) =
   ## Ensures `<project>/storage/en.pot` exists (the English gettext
@@ -512,6 +576,9 @@ proc runCommand*(v: Values) =
   # the sources consumed by bundling — those ship only inside
   # `cache/bundle.css` / `cache/bundle.js`.
   materializeAssets(projectPath / "cache", globalStupidGreenConfig.assets)
+  # Watch theme/project assets: CSS/JS edits rebuild the bundles and
+  # reload browsers without restarting the server.
+  watchThemeAssets(projectPath)
 
   # init ActivityPub federation (no-op when disabled in the config).
   # In pages mode federation is skipped entirely: it is part of the
