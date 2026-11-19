@@ -19,8 +19,9 @@
 ## A magic or version mismatch means the file is stale or foreign, and
 ## the caller must rebuild from scratch via rescan (the DB is a cache).
 
-import std/[options, tables, sequtils]
+import std/[os, options, tables, sequtils]
 import pkg/openparser/[fbe, json]
+import pkg/supranim/service/storage
 import ../../app/structs
 
 export fbe.Buffer, fbe.initBuffer
@@ -50,7 +51,7 @@ type
 # ---------------------------------------------------------------------------
 
 proc bufferToString*(b: Buffer): string =
-  ## Copies raw buffer bytes into a string for `writeFile`
+  ## Copies raw buffer bytes into a string for the Flysystem `write` below
   let n = b.data.len
   result = newStringOfCap(n)
   result.setLen(n)
@@ -70,23 +71,32 @@ proc stringToBuffer*(s: string): Buffer =
 # ---------------------------------------------------------------------------
 
 proc writeDbFile*(path: string, payload: Buffer) =
-  ## Writes `payload` to `path` wrapped in the signature envelope
+  ## Writes `payload` to `path` wrapped in the signature envelope.
+  ## Goes through a Flysystem disk rooted at the parent dir: the write is
+  ## atomic (tmp + rename + fsync), and `visPublic` keeps the historical
+  ## `writeFile` permission bits for the cache file.
   var b = initBuffer(payload.data.len + 64)
   b.writeString(DbMagic)
   b.writeUint32LE(DbCodecVersion)
   b.writeString(StupidGreenDbVersion)
   b.writeBytes(payload.data)
-  writeFile(path, bufferToString(b))
+  newLocalDriver(parentDir(path)).write(extractFilename(path),
+    bufferToString(b), visPublic)
 
 proc readDbFile*(path: string, payload: var Buffer): DbReadStatus =
   ## Reads `path`, validates the signature envelope and returns the raw
   ## FBE payload in `payload` (`pos = 0`). Anything but `dbOk` means the
-  ## caller must rebuild the cache from scratch.
+  ## caller must rebuild the cache from scratch. A missing parent dir
+  ## short-circuits to `dbMissing` without creating anything.
+  if not dirExists(parentDir(path)):
+    return dbMissing
+  let d = newLocalDriver(parentDir(path))
+  let name = extractFilename(path)
+  if not d.exists(name):
+    return dbMissing
   var s: string
   try:
-    s = readFile(path)
-  except IOError:
-    return dbMissing
+    s = d.read(name)
   except CatchableError:
     return dbInvalid
   var b = stringToBuffer(s)

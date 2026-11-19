@@ -26,6 +26,7 @@ import pkg/[watchout, marvdown, kapsis/cli]
 import pkg/kapsis/interactive/prompts
 
 import pkg/supranim/core/[services, application, paths]
+import pkg/supranim/service/storage
 import pkg/supranim/network/websocket
 import pkg/supranim/support/slug
 import pkg/threading/rwlock
@@ -346,10 +347,13 @@ initService Markdown[Global]:
       ## When `isPage` is true, the file is treated as a standalone page.
       ## When the `slugFromTitle` config is enabled (and the file does not opt
       ## out with `slugify: false` front matter), the post slug is derived from
-      ## the title instead of the file name.
+      ## the title instead of the file name. Content and mtime come from the
+      ## registered `posts`/`pages` disk.
+      let contentDisk = storage().disk(if isPage: "pages" else: "posts")
+      let rel = relativePath(path, basePath)
       let
-        mdSource = readFile(path)
-        fileTime = getLastModificationTime(path)
+        mdSource = contentDisk.read(rel)
+        fileTime = contentDisk.lastModified(rel)
       var md = newMarkdown(mdSource, markdownOptions)
       let meta: JsonNode = toJson(md.getHeader()).fromJson()
       let htmlContent: string = md.toHtml()
@@ -729,9 +733,11 @@ initService Markdown[Global]:
       ## Best-effort removal of pre-FBE Boogie files (lock, WAL, snapshot).
       ## Unlinking is safe even if an old binary still runs: it holds open
       ## file descriptors, and the new snapshot lives in `stupidgreen.db`.
-      let legacyDir = dbFile.parentDir / "stupidgreen"
+      ## Goes through the `local` disk (`<project>/storage`); missing files
+      ## are a silent no-op.
+      let localDisk = storage().disk("local")
       for f in ["posts.lock", "posts.wal", "posts.ddb"]:
-        try: removeFile(legacyDir / f)
+        try: localDisk.delete("stupidgreen" / f)
         except: discard
 
     proc loadFromStore() =
@@ -775,9 +781,11 @@ initService Markdown[Global]:
           gMarkdownService.media.clear()
           saveDb()
         return
-      let srcDir = uploadsDir(projectPath)
-      createDir(srcDir)
-      createDir(destDir)
+      # Dynamic dirs (vary per command and per project), so ephemeral
+      # disks rather than registry entries — same driver class either way.
+      # Driver creation doubles as ensuring both dirs exist.
+      let srcDisk = newLocalDriver(uploadsDir(projectPath))
+      let destDisk = newLocalDriver(destDir)
       var quality = globalStupidGreenConfig.media.webpQuality
       if quality notin 1..100:
         quality = 80
@@ -785,18 +793,17 @@ initService Markdown[Global]:
       if maxDim < 0:
         maxDim = 0
       var inputs: seq[string] = @[]
-      for path in walkDirRec(srcDir, yieldFilter = {pcFile},
-                             followFilter = {pcDir}):
-        if not fileExists(path):
+      for e in srcDisk.list("", recursive = true):
+        if e.isDir:
           continue
-        if extractFilename(path).startsWith("."):
+        let rel = e.path
+        if extractFilename(rel).startsWith("."):
           continue
-        inputs.add(path)
+        inputs.add(rel)
       inputs.sort()
       var seen = initTable[string, bool]()
       var processed, reused = 0
-      for path in inputs:
-        let rel = relativePath(path, srcDir)
+      for rel in inputs:
         let ext = rel.splitFile.ext.toLowerAscii()
         let key = extractFilename(rel).toLowerAscii()
         if key in seen:
@@ -809,7 +816,7 @@ initService Markdown[Global]:
           continue
         var data: string
         try:
-          data = readFile(path)
+          data = srcDisk.read(rel)
         except CatchableError as e:
           displayError("Could not read upload `" & rel & "`: " & e.msg,
             quitProcess = true)
@@ -818,17 +825,16 @@ initService Markdown[Global]:
           let prev = gMarkdownService.media[key]
           if prev.hash == hash and prev.quality == quality.int32 and
               prev.maxDim == maxDim.int32 and prev.fileName.len > 0:
-            if not fileExists(destDir / prev.fileName):
+            if not destDisk.exists(prev.fileName):
               # output missing (fresh out dir): regenerate the bytes
-              # deterministically under the same UUID
+              # deterministically under the same UUID. The driver write is
+              # atomic, so no manual tmp file is needed.
               display("Media: `" & rel & "` -> regenerating `/media/" &
                 prev.fileName & "`...")
               flushFile(stdout)
               try:
                 let r = processUploadBytes(ext, data, quality, maxDim)
-                let tmp = destDir / prev.fileName & ".tmp"
-                writeFile(tmp, r.output)
-                moveFile(tmp, destDir / prev.fileName)
+                destDisk.write(prev.fileName, r.output, visPublic)
                 var upd = prev
                 upd.bytesOut = r.output.len.int64
                 upd.width = r.width.int32
@@ -858,9 +864,7 @@ initService Markdown[Global]:
           (if w > 0: " (" & $w & "x" & $h & ")" else: ""))
         flushFile(stdout)
         try:
-          let tmp = destDir / fileName & ".tmp"
-          writeFile(tmp, outBytes)
-          moveFile(tmp, destDir / fileName)
+          destDisk.write(fileName, outBytes, visPublic)
         except CatchableError as e:
           displayError("Could not write media `" & fileName & "`: " & e.msg,
             quitProcess = true)
@@ -882,11 +886,11 @@ initService Markdown[Global]:
       for _, e in gMarkdownService.media:
         if e.fileName.len > 0:
           live[e.fileName] = true
-      for kind, path in walkDir(destDir):
-        if kind == pcFile and not live.hasKey(extractFilename(path)):
-          try: removeFile(path)
+      for e in destDisk.list(""):
+        if not e.isDir and not live.hasKey(extractFilename(e.path)):
+          try: destDisk.delete(e.path)
           except CatchableError:
-            displayInfo("Could not prune orphan media: " & extractFilename(path))
+            displayInfo("Could not prune orphan media: " & extractFilename(e.path))
       saveDb()
       if inputs.len > 0:
         displayInfo("Media: " & $processed & " processed, " & $reused &
@@ -897,14 +901,13 @@ initService Markdown[Global]:
       ## Extracts the contents of the project's `pages/llms.md` file as plain
       ## text (or `pages/llms.<lang>.md` when a translation exists).
       ## If no file exists, an empty string is returned.
-      var fpath = pagesPath / "llms.md"
-      if lang.len > 0:
-        let lpath = pagesPath / ("llms." & lang & ".md")
-        if fileExists(lpath):
-          fpath = lpath
-      if not fileExists(fpath):
+      let pagesDisk = storage().disk("pages")
+      var rel = "llms.md"
+      if lang.len > 0 and pagesDisk.exists("llms." & lang & ".md"):
+        rel = "llms." & lang & ".md"
+      if not pagesDisk.exists(rel):
         return ""
-      var src = readFile(fpath)
+      var src = pagesDisk.read(rel)
       # strip the YAML front matter (if any)
       if src.startsWith("---"):
         let endIdx = src.find("\n---", 3)
@@ -914,8 +917,12 @@ initService Markdown[Global]:
 
     proc scanDir(dir: string, isPage: bool) =
       ## Scans a content directory, parsing changed/new markdown files into
-      ## the in-memory tables (persisted later via `saveDb`)
+      ## the in-memory tables (persisted later via `saveDb`). Discovery and
+      ## mtimes come from the registered `posts`/`pages` disk; absolute
+      ## paths are rebuilt as `dir / rel` (exactly what `walkDirRec` yielded
+      ## before, so stored `filePath` values stay byte-identical).
       let titleSlugs = not isPage and globalStupidGreenConfig.content.slugFromTitle
+      let contentDisk = storage().disk(if isPage: "pages" else: "posts")
 
       proc cachedAt(url: string): Post =
         ## Cached document for `url`, or an empty Post when absent
@@ -936,11 +943,14 @@ initService Markdown[Global]:
           if gMarkdownService.posts.hasKey(url):
             gMarkdownService.posts.del(url)
 
-      for path in walkDirRec(dir, {pcFile}):
-        let fpath = path.splitFile
+      for e in contentDisk.list("", recursive = true):
+        if e.isDir:
+          continue
+        let fpath = e.path.splitFile
         if fpath.ext != ".md" or fpath.name.startsWith("!"):
           # skip non-markdown files and temporary files prefixed with "!"
           continue
+        let path = dir / e.path
         if isPage and isLlmsFile(path):
           # `llms.md` (or `llms.<lang>.md`) is served as plain text,
           # never as a page
@@ -959,7 +969,7 @@ initService Markdown[Global]:
           let url =
             if isPage: getPageUrl(dir, path)[0]
             else: getSlugHash(dir, path)[1]
-          let mtime = getLastModificationTime(path).toUnix
+          let mtime = e.lastModified.toUnix
           let prev = cachedAt(url)
           if prev.meta.url.len > 0 and prev.meta.fileMtime >= mtime:
             continue # skip unchanged files
@@ -1272,14 +1282,9 @@ initService Markdown[Global]:
       dbFile = dbPath
       contentPath = app.applicationPaths.getInstallationPath / "posts"
       pagesPath = app.applicationPaths.getInstallationPath / "pages"
-      createDir(dbFile.parentDir)
-      if globalStupidGreenConfig.mode == modePages:
-        # pages-only site: never create `posts/`, the blogging
-        # system is disabled
-        discard
-      else:
-        createDir(contentPath)
-      createDir(pagesPath)
+      # Dirs (`storage/`, `posts/`, `pages/`) are ensured by the Flysystem
+      # disks registered in `initThemeDisks` (pages mode never gets a
+      # `posts/` disk, so that dir stays uncreated).
       # Note: never create content files here. The default `posts/index.md`
       # is written only once by `stupidgreen new`; a deleted index.md stays
       # deleted.
@@ -1294,14 +1299,9 @@ initService Markdown[Global]:
       pagesPath = app.applicationPaths.getInstallationPath / "pages"
       dbFile = app.applicationPaths.getInstallationPath / "storage" / "stupidgreen.db"
 
-      if globalStupidGreenConfig.mode == modePages:
-        # pages-only site: never create `posts/`, the blogging
-        # system is disabled
-        discard
-      else:
-        createDir(contentPath)
-      createDir(pagesPath)
-      createDir(dbFile.parentDir)
+      # Dirs (`storage/`, `posts/`, `pages/`) are ensured by the Flysystem
+      # disks registered in `initThemeDisks` (pages mode never gets a
+      # `posts/` disk, so that dir stays uncreated).
 
       # Note: never create content files here. The default `posts/index.md`
       # is written only once by `stupidgreen new`; a deleted index.md stays

@@ -204,9 +204,11 @@ proc seedDefaultTheme*(projectPath: string) =
     display("Seeded " & $seeded & " default theme file(s) into themes/" & defaultThemeName & "/")
 
 proc initThemeDisks*(projectPath: string) =
-  ## Registers runtime storage disks for public assets:
+  ## Registers runtime storage disks for public assets and content:
   ## `project-cache` (read/write), `theme-active` and `theme-default`
   ## (read-only). Used to serve `/assets/*` with project-first precedence.
+  ## `posts`/`pages` (read-only) back the Markdown content reads; the
+  ## `posts` disk is skipped in pages mode (that dir must never be created).
   storage.init(App)
   storage().addDisk("project-cache",
     newLocalDriver(projectPath / "cache"))
@@ -216,6 +218,15 @@ proc initThemeDisks*(projectPath: string) =
     PolicyRules(readOnly: true))
   storage().addDisk("theme-default",
     newLocalDriver(projectPath / "themes" / defaultThemeName / "assets"),
+    PolicyRules(readOnly: true))
+  # `newLocalDriver` creates a missing root, so registering doubles as
+  # ensuring the content dirs (except pages-mode `posts/`, see above).
+  if globalStupidGreenConfig.mode != modePages:
+    storage().addDisk("posts",
+      newLocalDriver(projectPath / "posts"),
+      PolicyRules(readOnly: true))
+  storage().addDisk("pages",
+    newLocalDriver(projectPath / "pages"),
     PolicyRules(readOnly: true))
 
 proc resolvePublicAsset*(rel: string): string =
@@ -240,8 +251,8 @@ proc resolvePublicAsset*(rel: string): string =
       continue
   return ""
 
-proc copyDiskToDir*(diskName, destDir: string): int =
-  ## Copies every file from a storage disk into `destDir`, preserving
+proc copyDiskToDisk*(diskName: string, dest: StorageDriver): int =
+  ## Copies every file from a storage disk into `dest`, preserving
   ## relative paths and skipping hidden files. Later calls overwrite
   ## earlier ones, so call it fallback-first for precedence.
   var d: StorageDriver
@@ -257,10 +268,8 @@ proc copyDiskToDir*(diskName, destDir: string): int =
   for e in entries:
     if e.isDir or extractFilename(e.path).startsWith("."):
       continue
-    let dest = destDir / e.path
     try:
-      createDir(dest.parentDir)
-      writeFile(dest, d.read(e.path))
+      dest.write(e.path, d.read(e.path), visPublic)
       inc result
     except CatchableError:
       display("Could not copy asset: " & e.path)
@@ -270,48 +279,44 @@ proc materializeAssets*(destDir: string, cfg: AssetsSettings,
   ## Fills `destDir` with the site's public assets: every theme/project
   ## asset is copied there (fallback theme, active theme, then project —
   ## later copies win), EXCEPT files consumed by bundling. The bundles are
-  ## generated from a staging dir and land as `bundle.css` / `bundle.js`,
+  ## generated from a staging disk and land as `bundle.css` / `bundle.js`,
   ## so sources never ship as standalone files next to them.
   ## `quitOnError = false` (dev watcher path) reports failures without
   ## killing the server; `quiet = true` swaps styled summaries for echoes.
-  createDir(destDir)
+  let dest = newLocalDriver(destDir) # doubles as `createDir(destDir)`
   let staging = createTempDir("stupidgreen_bundle_", "")
   defer: removeDir(staging)
-  discard copyDiskToDir("theme-default", staging)
+  let st = newLocalDriver(staging)
+  discard copyDiskToDisk("theme-default", st)
   if activeThemeName() != defaultThemeName:
-    discard copyDiskToDir("theme-active", staging)
-  discard copyDiskToDir("project-cache", staging)
+    discard copyDiskToDisk("theme-active", st)
+  discard copyDiskToDisk("project-cache", st)
 
   var consumed: seq[string] = @[]
   if cfg.bundle:
-    consumed = resolveCssInputs(staging, cfg.css, quitOnError) &
-      resolveJsInputs(staging, cfg.js, quitOnError)
+    consumed = resolveCssInputs(st, cfg.css, quitOnError) &
+      resolveJsInputs(st, cfg.js, quitOnError)
 
   # copy everything that is not merged into a bundle.
   # (`media/` is the processed-uploads output dir, never a theme or
   # project asset source: it is handled by the media pipeline.)
-  for fpath in walkDirRec(staging,
-      yieldFilter = {pcFile, pcLinkToFile},
-      followFilter = {pcDir, pcLinkToDir}):
-    if not fileExists(fpath):
+  for e in st.list("", recursive = true):
+    if e.isDir or extractFilename(e.path).startsWith(".") or
+        e.path in consumed:
       continue
-    let rel = relativePath(fpath, staging)
-    if extractFilename(rel).startsWith(".") or rel in consumed:
-      continue
+    let rel = e.path
     if rel == mediaDirName or rel.startsWith(mediaDirName / ""):
       continue
-    let dest = destDir / rel
     try:
-      createDir(dest.parentDir)
-      copyFile(fpath, dest)
+      dest.write(rel, st.read(rel), visPublic)
     except CatchableError:
       display("Could not copy asset: " & rel)
 
   if cfg.bundle:
-    bundleBuildAssets(staging, cfg, quitOnError, quiet)
+    bundleBuildAssets(st, cfg, quitOnError, quiet)
     for name in [cssBundleName, jsBundleName]:
-      if fileExists(staging / name):
-        copyFile(staging / name, destDir / name)
+      if st.exists(name):
+        dest.write(name, st.read(name), visPublic)
 
 var assetRebuildLock = createRwLock()
   ## Serializes dev asset rebuilds: the CSS and JS watchers run on
@@ -633,7 +638,10 @@ proc buildCommand*(v: Values) =
     fallbackTheme = defaultThemeName
   )
 
-  createDir(outputPath)
+  # All rendered output goes through one Flysystem disk rooted at the
+  # output dir (it doubles as `createDir(outputPath)` and creates route
+  # parents on write), so no raw file writes remain on the build path.
+  let outDisk = newLocalDriver(outputPath)
 
   # asset pipeline: every public asset lands in `assets/` except the
   # sources consumed by bundling (they ship only inside `bundle.css` /
@@ -665,12 +673,10 @@ proc buildCommand*(v: Values) =
     ## Renders a route using Tim and writes it to the output directory
     let html = tim.buildRender(view, routePath, local)
     if routePath == "/":
-      writeFile(outputPath / "index.html", html)
+      outDisk.write("index.html", html, visPublic)
     else:
       let cleanPath = routePath.strip(chars = {'/'}, leading = true)
-      let pageDir = outputPath / cleanPath
-      createDir(pageDir)
-      writeFile(pageDir / "index.html", html)
+      outDisk.write(cleanPath / "index.html", html, visPublic)
 
   proc baseUrl(): string =
     ## Returns the configured base URL without a trailing slash
@@ -890,7 +896,7 @@ proc buildCommand*(v: Values) =
     resultsArray.add(je)
   var results = newJObject()
   results["results"] = resultsArray
-  writeFile(outputPath / "results.json", $results)
+  outDisk.write("results.json", $results, visPublic)
 
   # feed + sitemap (no feed in pages mode: the blogging system is disabled).
   # Feeds stay on their own language: the default feed excludes translations.
@@ -898,27 +904,28 @@ proc buildCommand*(v: Values) =
   let allPages = toSeq(gMarkdownService.pages.values)
   let defLang = globalStupidGreenConfig.defaultLangCode()
   if pagesMode:
-    writeFile(outputPath / "sitemap.xml",
-      sitemapXml(newSeq[Post](), allPages, globalStupidGreenConfig, baseUrl()))
+    outDisk.write("sitemap.xml",
+      sitemapXml(newSeq[Post](), allPages, globalStupidGreenConfig, baseUrl()),
+      visPublic)
   else:
     if globalStupidGreenConfig.feed.enable:
-      writeFile(outputPath / "feed.xml", feedXml(allPosts.filterIt(
+      outDisk.write("feed.xml", feedXml(allPosts.filterIt(
         it.meta.lang.len == 0 or it.meta.lang == defLang),
-        globalStupidGreenConfig, baseUrl()))
+        globalStupidGreenConfig, baseUrl()), visPublic)
       for lang in extraLangs():
-        writeFile(outputPath / lang / "feed.xml", feedXml(allPosts.filterIt(
-          it.meta.lang == lang), globalStupidGreenConfig, baseUrl()))
-    writeFile(outputPath / "sitemap.xml", sitemapXml(allPosts, allPages, globalStupidGreenConfig, baseUrl()))
+        outDisk.write(lang / "feed.xml", feedXml(allPosts.filterIt(
+          it.meta.lang == lang), globalStupidGreenConfig, baseUrl()), visPublic)
+    outDisk.write("sitemap.xml", sitemapXml(allPosts, allPages, globalStupidGreenConfig, baseUrl()), visPublic)
 
   # llms.txt (from the project's pages/llms.md, plus per-language
   # translations when they exist)
   let llms = llmsTxtContent(installPath / "pages")
   if llms.len > 0:
-    writeFile(outputPath / "llms.txt", llms)
+    outDisk.write("llms.txt", llms, visPublic)
   for lang in extraLangs():
     let lcontent = llmsTxtContent(installPath / "pages", lang)
     if lcontent.len > 0:
-      writeFile(outputPath / lang / "llms.txt", lcontent)
+      outDisk.write(lang / "llms.txt", lcontent, visPublic)
 
   display("Build complete: " & outputPath)
   quit(0)
