@@ -303,6 +303,29 @@ type
     icon*: string = ""
       ## Optional avatar URL for the blog actor
 
+  OgImageSettings* = object
+    ## OpenGraph card settings (`stupidgreen build` renders one 1200x630
+    ## PNG per post/page into `media/og/` via `pkg/ogimage`). Opt-in:
+    ## absent sections stay disabled. Cards use the frontmatter `title`,
+    ## `excerpt`, first tag (as badge) and `cover` (as background photo
+    ## with overlay when the file resolves); unrenderable cards warn and
+    ## are skipped, never failing the build.
+    enable*: bool = false
+      ## Whether to generate OpenGraph images on `build` (default: false)
+    preset*: string = "dark"
+      ## Card preset: "dark" | "light" | "gradient" | "photo" |
+      ## "minimal" | "brand" (unknown falls back to "dark" with a warning)
+    site*: string = ""
+      ## Footer label drawn on every card (defaults to the site title)
+    logo*: string = ""
+      ## Optional project-relative logo file drawn on every card
+    scale*: float = 1.0
+      ## Output scale factor (1.0 = 1200x630 px, 2.0 = retina 2400x1260)
+    fontTitle*: string = ""
+      ## Optional project-relative title font (else system fonts resolve)
+    fontBody*: string = ""
+      ## Optional project-relative body font (else falls back to title)
+
   LanguageSettings* = object
     ## Multilingual content settings. Opt-in: translations are only
     ## scanned, routed and built when `enable` is true. Translated
@@ -360,6 +383,8 @@ type
       ## Feed-related settings for StupidGreen
     activitypub*: ActivityPubSettings
       ## ActivityPub federated mode settings
+    ogimage*: OgImageSettings
+      ## OpenGraph card settings (opt-in, `build` only)
     languages*: LanguageSettings
       ## Multilingual content settings (opt-in, disabled by default)
     navbar*: Option[seq[StupidGreenNavItem]]

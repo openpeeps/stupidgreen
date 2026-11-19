@@ -7,7 +7,7 @@ import std/[json, strutils, sequtils, os, httpcore, tables]
 
 import pkg/supranim/[controller, core/paths, core/application]
 
-import ../service/provider/[tim, markdown, search, feed]
+import ../service/provider/[tim, markdown, search, feed, ogimage]
 import ../app/structs
 
 proc paginatePosts(posts: seq[Post]; page, perPage: int): tuple[items: seq[Post], page, totalPages: int] =
@@ -100,6 +100,9 @@ template pageNotFound(): JsonNode =
         "description": "The page you are looking for does not exist."
       },
     },
+    "ogImage": %"",
+    "ogTitle": %"",
+    "ogDescription": %"",
     "config": configJson(),
     "currentLang": viewLang(""),
     "siteLangs": %(supportedLangs()),
@@ -151,6 +154,9 @@ template indexLocal(lang: string; pageNum: int): JsonNode =
     "totalPages": totalPages,
     "prevUrl": prevUrl,
     "nextUrl": nextUrl,
+    "ogImage": %(ogMediaPath(pagePath(pageNum, lang))),
+    "ogTitle": %(ogSiteTitle()),
+    "ogDescription": %(ogSiteDescription()),
     "intro": homepageIntro(lang),
     "config": configJson(),
     "currentLang": viewLang(lang),
@@ -162,6 +168,9 @@ template postLocal(post: Post): JsonNode =
   ## Shared locals for a single post view (template: `&*` needs `req`).
   &*{
     "post": postJsonRendered(post),
+    "ogImage": %(ogMediaPath(post.meta.url)),
+    "ogTitle": %(post.meta.title),
+    "ogDescription": %(post.meta.excerpt),
     "config": configJson(),
     "currentLang": viewLang(post.meta.lang),
     "siteLangs": %(supportedLangs()),
@@ -172,6 +181,9 @@ template pageLocal(page: Post): JsonNode =
   ## Shared locals for a standalone page view (template: `&*` needs `req`).
   &*{
     "page": postJsonRendered(page),
+    "ogImage": %(ogMediaPath(page.meta.url)),
+    "ogTitle": %(page.meta.title),
+    "ogDescription": %(page.meta.excerpt),
     "config": configJson(),
     "currentLang": viewLang(page.meta.lang),
     "siteLangs": %(supportedLangs()),
@@ -194,6 +206,9 @@ ctrl getHomepage:
       let home = gMarkdownService.pages["/"]
       render(resolvePageView(home.meta.layout, "page"), local = &*{
         "page": postJsonRendered(home),
+        "ogImage": %(ogMediaPath("/")),
+        "ogTitle": %(home.meta.title),
+        "ogDescription": %(home.meta.excerpt),
         "config": configJson(),
         "currentLang": viewLang(home.meta.lang),
         "siteLangs": %(supportedLangs()),
@@ -229,6 +244,9 @@ ctrl getPostsSlug:
           "description": "The page you are looking for does not exist."
         },
       },
+      "ogImage": %"",
+      "ogTitle": %"",
+      "ogDescription": %"",
       "config": configJson(),
       "currentLang": viewLang(""),
       "siteLangs": %(supportedLangs()),
@@ -247,6 +265,9 @@ ctrl getTagsTag:
     "tag": tagName,
     "tagSlug": tagSlug,
     "posts": postsJson(posts),
+    "ogImage": %(ogMediaPath("/tags/" & tagSlug)),
+    "ogTitle": %(ogSiteTitle()),
+    "ogDescription": %(ogSiteDescription()),
     "config": configJson(),
     "currentLang": viewLang(""),
     "siteLangs": %(supportedLangs()),
@@ -265,6 +286,9 @@ ctrl getCategoriesCategory:
     "category": catName,
     "categorySlug": catSlug,
     "posts": postsJson(posts),
+    "ogImage": %(ogMediaPath("/categories/" & catSlug)),
+    "ogTitle": %(ogSiteTitle()),
+    "ogDescription": %(ogSiteDescription()),
     "config": configJson(),
     "currentLang": viewLang(""),
     "siteLangs": %(supportedLangs()),
@@ -277,6 +301,9 @@ ctrl getSearch:
   ## using JavaScript, which fetches the search results from the
   ## getResultsJson endpoint.
   render("search", local = &*{
+    "ogImage": %(ogMediaPath("/search")),
+    "ogTitle": %(ogSiteTitle()),
+    "ogDescription": %(ogSiteDescription()),
     "config": configJson(),
     "currentLang": viewLang(""),
     "siteLangs": %(supportedLangs()),
@@ -386,6 +413,9 @@ template renderAnyUrl(url: string) =
         "tag": tagNameFor(langCtx, tagSlug),
         "tagSlug": tagSlug,
         "posts": postsJson(posts),
+        "ogImage": %(ogMediaPath(prefixUrl(langCtx, "/tags/" & tagSlug))),
+        "ogTitle": %(ogSiteTitle()),
+        "ogDescription": %(ogSiteDescription()),
         "config": configJson(),
         "currentLang": viewLang(langCtx),
         "siteLangs": %(supportedLangs()),
@@ -400,6 +430,9 @@ template renderAnyUrl(url: string) =
         "category": categoryNameFor(langCtx, catSlug),
         "categorySlug": catSlug,
         "posts": postsJson(posts),
+        "ogImage": %(ogMediaPath(prefixUrl(langCtx, "/categories/" & catSlug))),
+        "ogTitle": %(ogSiteTitle()),
+        "ogDescription": %(ogSiteDescription()),
         "config": configJson(),
         "currentLang": viewLang(langCtx),
         "siteLangs": %(supportedLangs()),
@@ -420,6 +453,9 @@ template renderAnyUrl(url: string) =
         render("index", local = indexLocal(langCtx, pageNum))
     elif rest == "/search":
       render("search", local = &*{
+        "ogImage": %(ogMediaPath(prefixUrl(langCtx, "/search"))),
+        "ogTitle": %(ogSiteTitle()),
+        "ogDescription": %(ogSiteDescription()),
         "config": configJson(),
         "currentLang": viewLang(langCtx),
         "siteLangs": %(supportedLangs()),
@@ -493,6 +529,9 @@ ctrl getLangTagsTag:
     "tag": tagNameFor(lang, tagSlug),
     "tagSlug": tagSlug,
     "posts": postsJson(posts),
+    "ogImage": %(ogMediaPath(prefixUrl(lang, "/tags/" & tagSlug))),
+    "ogTitle": %(ogSiteTitle()),
+    "ogDescription": %(ogSiteDescription()),
     "config": configJson(),
     "currentLang": viewLang(lang),
     "siteLangs": %(supportedLangs()),
@@ -511,6 +550,9 @@ ctrl getLangCategoriesCategory:
     "category": categoryNameFor(lang, catSlug),
     "categorySlug": catSlug,
     "posts": postsJson(posts),
+    "ogImage": %(ogMediaPath(prefixUrl(lang, "/categories/" & catSlug))),
+    "ogTitle": %(ogSiteTitle()),
+    "ogDescription": %(ogSiteDescription()),
     "config": configJson(),
     "currentLang": viewLang(lang),
     "siteLangs": %(supportedLangs()),
@@ -525,6 +567,9 @@ ctrl getLangSearch:
     render("errors.4xx", local = pageNotFound(), httpCode = Http404)
     return
   render("search", local = &*{
+    "ogImage": %(ogMediaPath(prefixUrl(lang, "/search"))),
+    "ogTitle": %(ogSiteTitle()),
+    "ogDescription": %(ogSiteDescription()),
     "config": configJson(),
     "currentLang": viewLang(lang),
     "siteLangs": %(supportedLangs()),

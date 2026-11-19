@@ -238,6 +238,31 @@ media:
   maxWidth: 1920    # downscale large photos first (`0` keeps originals)
 ```
 
+### OpenGraph images
+Opt-in social cards: with `ogimage.enable`, `build` renders one
+1200x630 PNG per post/page into `media/og/` (served at `/media/og/*`,
+`posts-hello-world.png` for `/posts/hello-world`) and every page head
+gains `og:title` / `og:description` / `og:image` + `twitter:card` tags.
+Cards are built from frontmatter (`title`, `excerpt`, first tag as
+badge, `cover` as background photo with overlay when the file
+resolves) via [ogimage](https://github.com/nimbase/ogimage) — no
+browser needed. Filenames are deterministic (stable across rebuilds),
+stale cards are cleared each build, and unrenderable cards warn and
+are skipped without failing the build. Generation is build-only: dev
+pages reference the same URLs (404 until built).
+
+```yaml
+# stupidgreen.config.yaml
+ogimage:
+  enable: false     # opt in with `true`
+  preset: "dark"    # dark | light | gradient | photo | minimal | brand
+  site: ""          # footer label (defaults to the site title)
+  logo: ""          # optional project-relative logo drawn on every card
+  scale: 1.0        # 2.0 = retina 2400x1260 output
+  fontTitle: ""     # optional project-relative fonts (else OGIMAGE_FONT*
+  fontBody: ""      # env vars, else system fonts)
+```
+
 ```markdown
 ---
 title: "Hello World"

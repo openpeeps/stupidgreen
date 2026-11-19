@@ -87,6 +87,21 @@ activitypub:
   name: "StupidGreen Blog"
   summary: "Posts from a StupidGreen blog, federated over ActivityPub."
   icon: "/assets/stupidgreen.png"
+ogimage:
+  # OpenGraph cards (opt-in, `build` only). When `enable` is true the
+  # build renders one 1200x630 PNG per post/page into `media/og/`
+  # (served at `/media/og/*`) from the frontmatter `title`, `excerpt`,
+  # first tag (badge) and `cover` (background photo with overlay).
+  # Cards that fail to render warn and are skipped, never failing
+  # the build. Fonts resolve from `fontTitle`/`fontBody` below, else
+  # the `OGIMAGE_FONT*` env vars, else system fonts.
+  enable: false
+  preset: "dark"
+  site: ""
+  logo: ""
+  scale: 1.0
+  fontTitle: ""
+  fontBody: ""
 languages:
   # Multilingual support (opt-in). When `enable` is true, translated files
   # use a lang suffix (`posts/hello-world.ro.md`, `pages/about.ro.md`);

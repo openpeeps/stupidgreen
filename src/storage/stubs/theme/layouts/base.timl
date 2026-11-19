@@ -4,6 +4,11 @@ html lang="en" data-lang=$this["currentLang"]
     title: $this["config"]["metadata"]["title"] & " &mdash; " & $this["config"]["metadata"]["description"]
     meta name="viewport" content="width=device-width, initial-scale=1"
     meta name="description" content=$this["config"]["metadata"]["description"]
+    if $this["ogImage"] != nil and $this["ogImage"] != "":
+      meta property="og:title" content=$this["ogTitle"]
+      meta property="og:description" content=$this["ogDescription"]
+      meta property="og:image" content=$this["ogImage"]
+      meta name="twitter:card" content="summary_large_image"
     link rel="stylesheet" href=url("/assets/bundle.css")
     if $this["config"]["mode"] != "pages":
       if $this["config"]["feed"]["enable"]:

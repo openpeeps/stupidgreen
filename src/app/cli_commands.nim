@@ -17,7 +17,7 @@ import pkg/threading/rwlock
 
 import ./structs
 import pkg/supranim/service/storage
-import ../service/provider/[markdown, tim, search, feed, activitypub, assets, bundleassets, media]
+import ../service/provider/[markdown, tim, search, feed, activitypub, assets, bundleassets, media, ogimage]
 
 const
   tpl = staticRead(storagePath / "stubs" / "template_stupidgreen.config.yaml")
@@ -143,6 +143,12 @@ proc loadStupidGreen(projectPath: string) =
     globalStupidGreenConfig.media.webpQuality = 80
   if globalStupidGreenConfig.media.maxWidth < 0:
     globalStupidGreenConfig.media.maxWidth = 0
+  # `ogimage` is opt-in (`enable: false` zero value = disabled), so only
+  # the value-carrying keys need backfilling for configs predating it.
+  if globalStupidGreenConfig.ogimage.preset.strip().len == 0:
+    globalStupidGreenConfig.ogimage.preset = "dark"
+  if globalStupidGreenConfig.ogimage.scale <= 0.0:
+    globalStupidGreenConfig.ogimage.scale = 1.0
 
 const defaultThemeName* = "default"
   ## Name of the built-in fallback theme shipped with StupidGreen
@@ -669,20 +675,28 @@ proc buildCommand*(v: Values) =
     result["content"] = %(renderHtml(post))
     result["content_markdown"] = %resolvePostRefs(post.content)
 
+  proc baseUrl(): string =
+    ## Returns the configured base URL without a trailing slash
+    result = globalStupidGreenConfig.metadata.url
+    while result.len > 0 and result[^1] == '/':
+      result.setLen(result.len - 1)
+
   proc writeRouteHtml(view, routePath: string; local: JsonNode) =
-    ## Renders a route using Tim and writes it to the output directory
+    ## Renders a route using Tim and writes it to the output directory.
+    ## Every route also gets its deterministic OG image URL (absolute
+    ## via `baseUrl()`): the tag stays empty unless `ogimage.enable`
+    ## generated the card.
+    local["ogImage"] = %(baseUrl() & ogMediaPath(routePath))
+    let (ogTitle, ogDesc) = ogTitleDescFor(view, routePath,
+      gMarkdownService.posts, gMarkdownService.pages)
+    local["ogTitle"] = %ogTitle
+    local["ogDescription"] = %ogDesc
     let html = tim.buildRender(view, routePath, local)
     if routePath == "/":
       outDisk.write("index.html", html, visPublic)
     else:
       let cleanPath = routePath.strip(chars = {'/'}, leading = true)
       outDisk.write(cleanPath / "index.html", html, visPublic)
-
-  proc baseUrl(): string =
-    ## Returns the configured base URL without a trailing slash
-    result = globalStupidGreenConfig.metadata.url
-    while result.len > 0 and result[^1] == '/':
-      result.setLen(result.len - 1)
 
   let pagesMode = globalStupidGreenConfig.mode == modePages
 
@@ -926,6 +940,11 @@ proc buildCommand*(v: Values) =
     let lcontent = llmsTxtContent(installPath / "pages", lang)
     if lcontent.len > 0:
       outDisk.write(lang / "llms.txt", lcontent, visPublic)
+
+  # OpenGraph cards (opt-in, `build` only): one PNG per post/page into
+  # `media/og/` from frontmatter meta; failures warn and skip.
+  generateOgImages(projectPath, outputPath / mediaDirName,
+    gMarkdownService.posts, gMarkdownService.pages, pagesMode)
 
   display("Build complete: " & outputPath)
   quit(0)
