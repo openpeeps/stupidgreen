@@ -77,13 +77,14 @@ proc categoryNameFor*(lang, slug: string): string =
 
 proc postJson(post: Post): JsonNode =
   ## Converts a single post to a JsonNode. Non-standard frontmatter
-  ## keys (`meta.extra`) are merged flat into `meta`, so templates
-  ## read `$this["post"]["meta"]["any_tag"]` directly. Typed fields win.
+  ## keys (`meta.extra`) are merged flat into `meta` with their YAML
+  ## types, so templates read `$this["post"]["meta"]["any_tag"]`
+  ## directly (`flag: true` is a real boolean). Typed fields win.
   result = fromJson(toJson(post))
   if result.hasKey("meta") and result["meta"].kind == JObject:
     for k, v in post.meta.extra:
       if not result["meta"].hasKey(k):
-        result["meta"][k] = %v
+        result["meta"][k] = v
 
 proc postJsonRendered(post: Post): JsonNode =
   ## Converts a single post to a JsonNode, rendering its Markdown

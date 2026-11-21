@@ -248,6 +248,29 @@ proc readStringMap*(b: var Buffer): Table[string, string] =
       proc (bb: var Buffer): string = bb.readString()):
     result[kv.key] = kv.val
 
+proc writeExtraMap*(b: var Buffer, t: Table[string, JsonNode]) =
+  ## Serializes the free-form frontmatter table as one JSON object
+  ## string (values keep their YAML types: bools stay bools).
+  var o = newJObject()
+  for k, v in t:
+    o[k] = v
+  b.writeString($o)
+
+proc readExtraMap*(b: var Buffer): Table[string, JsonNode] =
+  ## Reads back `writeExtraMap` (empty or corrupt payloads yield an
+  ## empty table; the caller rescans from markdown anyway).
+  result = initTable[string, JsonNode]()
+  let s = b.readString()
+  if s.len == 0:
+    return
+  try:
+    let o = parseJson(s)
+    if o.kind == JObject:
+      for k, v in o:
+        result[k] = v
+  except:
+    discard
+
 # ---------------------------------------------------------------------------
 # PostMeta
 # ---------------------------------------------------------------------------
@@ -270,7 +293,7 @@ proc writePostMetaFields(b: var Buffer, m: PostMeta) =
   b.writeField(15'u16, proc (bb: var Buffer) = bb.writeString(m.filePath))
   b.writeField(16'u16, proc (bb: var Buffer) = bb.writeString(m.lang))
   b.writeField(17'u16, proc (bb: var Buffer) = bb.writeStringMap(m.translations))
-  b.writeField(18'u16, proc (bb: var Buffer) = bb.writeStringMap(m.extra))
+  b.writeField(18'u16, proc (bb: var Buffer) = bb.writeExtraMap(m.extra))
 
 proc handlePostMetaField(fid: uint16, fsz: int, b: var Buffer, into: var PostMeta) =
   case fid
@@ -291,7 +314,7 @@ proc handlePostMetaField(fid: uint16, fsz: int, b: var Buffer, into: var PostMet
   of 15'u16: into.filePath = b.readString()
   of 16'u16: into.lang = b.readString()
   of 17'u16: into.translations = b.readStringMap()
-  of 18'u16: into.extra = b.readStringMap()
+  of 18'u16: into.extra = b.readExtraMap()
   else: discard
 
 proc writePostMeta*(b: var Buffer, m: PostMeta) =
