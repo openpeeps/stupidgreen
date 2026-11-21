@@ -457,10 +457,21 @@ initService Markdown[Global]:
       # `meta.extra` and is merged flat into `meta` for templates
       # (`careers_url: "https://..."` reads as
       # `$this["post"]["meta"]["careers_url"]`). A `custom:` mapping is
-      # merged key by key. Non-string values are stored as JSON.
+      # merged key by key. Non-string scalars use their literal form
+      # (`true`, `42`), arrays/objects are stored as JSON.
       const knownKeys = ["title", "date", "excerpt", "author", "cover",
         "slug", "url", "series", "tags", "categories", "draft", "layout",
         "lang", "translations", "slugify"]
+      proc extraStr(v: JsonNode): string =
+        ## Stringifies a frontmatter value (`getStr` returns "" for
+        ## non-strings instead of raising, so dispatch on kind).
+        case v.kind
+        of JString: v.getStr()
+        of JBool: (if v.getBool(): "true" else: "false")
+        of JInt: $v.getInt()
+        of JFloat: $v.getFloat()
+        of JNull: ""
+        else: $v
       var extra = initTable[string, string]()
       if meta.kind == JObject:
         for key in keys(meta):
@@ -469,21 +480,9 @@ initService Markdown[Global]:
           if key == "custom":
             if meta[key].kind == JObject:
               for ck in keys(meta[key]):
-                try:
-                  extra[ck] = meta[key][ck].getStr()
-                except:
-                  try:
-                    extra[ck] = $(meta[key][ck])
-                  except:
-                    discard
+                extra[ck] = extraStr(meta[key][ck])
               continue
-          try:
-            extra[key] = meta[key].getStr()
-          except:
-            try:
-              extra[key] = $(meta[key])
-            except:
-              discard
+          extra[key] = extraStr(meta[key])
 
       # table of contents (`getSelectorItems` yields document order with
       # explicit fields: `anchor` is the slugified id, `title` the heading
