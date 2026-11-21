@@ -453,6 +453,38 @@ initService Markdown[Global]:
       if meta.kind == JObject and meta.hasKey("layout"):
         layout = meta["layout"].getStr().strip()
 
+      # custom front-matter pass-through: every non-standard key lands in
+      # `meta.extra` and is merged flat into `meta` for templates
+      # (`careers_url: "https://..."` reads as
+      # `$this["post"]["meta"]["careers_url"]`). A `custom:` mapping is
+      # merged key by key. Non-string values are stored as JSON.
+      const knownKeys = ["title", "date", "excerpt", "author", "cover",
+        "slug", "url", "series", "tags", "categories", "draft", "layout",
+        "lang", "translations", "slugify"]
+      var extra = initTable[string, string]()
+      if meta.kind == JObject:
+        for key in keys(meta):
+          if key in knownKeys:
+            continue
+          if key == "custom":
+            if meta[key].kind == JObject:
+              for ck in keys(meta[key]):
+                try:
+                  extra[ck] = meta[key][ck].getStr()
+                except:
+                  try:
+                    extra[ck] = $(meta[key][ck])
+                  except:
+                    discard
+              continue
+          try:
+            extra[key] = meta[key].getStr()
+          except:
+            try:
+              extra[key] = $(meta[key])
+            except:
+              discard
+
       # table of contents (`getSelectorItems` yields document order with
       # explicit fields: `anchor` is the slugified id, `title` the heading
       # text, `level` the heading level 1-6). Nested items get a tree
@@ -493,7 +525,8 @@ initService Markdown[Global]:
           layout: layout,
           fileMtime: fileTime.toUnix,
           filePath: path,
-          lang: lang
+          lang: lang,
+          extra: extra
         ),
         content: mdSource,
         last_updated: fileTime.format("yyyy-MM-dd HH:mm:ss"),
@@ -559,6 +592,27 @@ initService Markdown[Global]:
       ## its own group (same-language older/newer navigation and tag
       ## archives); the legacy `sorted`/`byTag`/… fields keep serving
       ## the default language so single-language behavior is unchanged.
+      ## Custom frontmatter keys are union-filled with "" across all
+      ## documents, so templates can safely probe any optional key
+      ## (`$post["meta"]["location"]` never raises).
+      var allCustomKeys: seq[string] = @[]
+      for _, doc in gMarkdownService.posts:
+        for k in keys(doc.meta.extra):
+          if k notin allCustomKeys:
+            allCustomKeys.add(k)
+      for _, doc in gMarkdownService.pages:
+        for k in keys(doc.meta.extra):
+          if k notin allCustomKeys:
+            allCustomKeys.add(k)
+      if allCustomKeys.len > 0:
+        for url in toSeq(keys(gMarkdownService.posts)):
+          for k in allCustomKeys:
+            if k notin gMarkdownService.posts[url].meta.extra:
+              gMarkdownService.posts[url].meta.extra[k] = ""
+        for url in toSeq(keys(gMarkdownService.pages)):
+          for k in allCustomKeys:
+            if k notin gMarkdownService.pages[url].meta.extra:
+              gMarkdownService.pages[url].meta.extra[k] = ""
       let enabled = langEnabled()
       let defLang = defaultLang()
       var groups = initTable[string, seq[Post]]()

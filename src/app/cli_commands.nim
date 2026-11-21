@@ -665,8 +665,14 @@ proc buildCommand*(v: Values) =
     fromJson(toJson(posts))
 
   proc postJson(post: Post): JsonNode =
-    ## Converts a single post to a JsonNode
-    fromJson(toJson(post))
+    ## Converts a single post to a JsonNode. Non-standard frontmatter
+    ## keys (`meta.extra`) are merged flat into `meta`, so templates
+    ## read `$this["post"]["meta"]["any_tag"]` directly. Typed fields win.
+    result = fromJson(toJson(post))
+    if result.hasKey("meta") and result["meta"].kind == JObject:
+      for k, v in post.meta.extra:
+        if not result["meta"].hasKey(k):
+          result["meta"][k] = %v
 
   proc postJsonRendered(post: Post): JsonNode =
     ## Converts a single post to a JsonNode, rendering its Markdown

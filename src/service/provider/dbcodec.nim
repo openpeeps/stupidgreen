@@ -29,7 +29,7 @@ export fbe.Buffer, fbe.initBuffer
 const
   DbMagic* = "STUPIDGREEN1"
     ## File signature written at the start of every `.db` file
-  DbCodecVersion*: uint32 = 3
+  DbCodecVersion*: uint32 = 4
     ## Version of the codec layout below. Bump when field ids or the
     ## envelope format change in an incompatible way.
   StupidGreenDbVersion* = "0.1.0"
@@ -270,6 +270,7 @@ proc writePostMetaFields(b: var Buffer, m: PostMeta) =
   b.writeField(15'u16, proc (bb: var Buffer) = bb.writeString(m.filePath))
   b.writeField(16'u16, proc (bb: var Buffer) = bb.writeString(m.lang))
   b.writeField(17'u16, proc (bb: var Buffer) = bb.writeStringMap(m.translations))
+  b.writeField(18'u16, proc (bb: var Buffer) = bb.writeStringMap(m.extra))
 
 proc handlePostMetaField(fid: uint16, fsz: int, b: var Buffer, into: var PostMeta) =
   case fid
@@ -290,6 +291,7 @@ proc handlePostMetaField(fid: uint16, fsz: int, b: var Buffer, into: var PostMet
   of 15'u16: into.filePath = b.readString()
   of 16'u16: into.lang = b.readString()
   of 17'u16: into.translations = b.readStringMap()
+  of 18'u16: into.extra = b.readStringMap()
   else: discard
 
 proc writePostMeta*(b: var Buffer, m: PostMeta) =

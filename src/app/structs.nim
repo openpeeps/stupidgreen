@@ -91,6 +91,12 @@ type
       ## Available translations of this document: language code -> URL.
       ## Includes this document's own language. Empty when the
       ## `languages` feature is disabled.
+    extra*: Table[string, string]
+      ## Pass-through for any non-standard frontmatter keys, merged flat
+      ## into `meta` when serialized for templates (`careers_url: "..."`
+      ## reads as `$this["post"]["meta"]["careers_url"]`). A `custom:`
+      ## mapping in frontmatter is merged key by key; non-string values
+      ## are stored as JSON.
 
   Tag* = object
     ## A tag or category associated with a post
